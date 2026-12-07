@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://repokit.local/schemas/triage-queue.schema.json",
+  "title": "RepoKit Triage Queue",
+  "description": "Dependency-ordered remediation and improvement wave plan emitted by /repokit-triage.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "generated_at",
+    "summary",
+    "cycles",
+    "waves",
+    "excluded"
+  ],
+  "properties": {
+    "generated_at": {
+      "type": "string",
+      "minLength": 1
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "total_issues",
+        "actionable_issues",
+        "blocked_issues",
+        "proposal_count",
+        "wave_count",
+        "cycles_detected"
+      ],
+      "properties": {
+        "total_issues": { "type": "integer", "minimum": 0 },
+        "actionable_issues": { "type": "integer", "minimum": 0 },
+        "blocked_issues": { "type": "integer", "minimum": 0 },
+        "proposal_count": { "type": "integer", "minimum": 0 },
+        "wave_count": { "type": "integer", "minimum": 0 },
+        "cycles_detected": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "cycles": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "minItems": 2,
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "waves": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["wave", "parallel_safe", "batches"],
+        "properties": {
+          "wave": { "type": "integer", "minimum": 1 },
+          "parallel_safe": { "type": "boolean" },
+          "batches": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "batch_id",
+                "kind",
+                "item_ids",
+                "shared_files",
+                "max_severity",
+                "direct_unblocks",
+                "transitive_unblocks",
+                "rationale",
+                "command_invocation"
+              ],
+              "properties": {
+                "batch_id": { "type": "string", "minLength": 1 },
+                "kind": { "type": "string", "enum": ["bug", "improvement", "mixed"] },
+                "item_ids": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": { "type": "string", "minLength": 1 }
+                },
+                "shared_files": {
+                  "type": "array",
+                  "items": { "type": "string" }
+                },
+                "max_severity": {
+                  "type": "string",
+                  "enum": ["P0", "P1", "P2", "P3", "P4", "N/A"]
+                },
+                "direct_unblocks": { "type": "integer", "minimum": 0 },
+                "transitive_unblocks": { "type": "integer", "minimum": 0 },
+                "rationale": { "type": "string", "minLength": 1 },
+                "command_invocation": { "type": "string", "minLength": 1 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "excluded": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["blocked", "suspected", "verified_fixed", "disproved", "duplicate"],
+      "properties": {
+        "blocked": { "type": "array", "items": { "type": "string" } },
+        "suspected": { "type": "array", "items": { "type": "string" } },
+        "verified_fixed": { "type": "array", "items": { "type": "string" } },
+        "disproved": { "type": "array", "items": { "type": "string" } },
+        "duplicate": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}

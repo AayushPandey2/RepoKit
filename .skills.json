@@ -1,0 +1,56 @@
+{
+  "name": "repokit",
+  "version": "2.0.0",
+  "description": "Evidence-based multi-iteration repository auditing, bug optimization, anti-bloat improvement, safe application, differential verification, PR review, and dependency triage.",
+  "entrypoint": "SKILL.md",
+  "commands_dir": "commands",
+  "skills_dir": "skills",
+  "discovery_roots": [
+    ".agents/skills",
+    ".claude/skills",
+    ".gemini/skills",
+    ".github/skills"
+  ],
+  "entries": [
+    {
+      "name": "repokit",
+      "path": "SKILL.md",
+      "description": "Orchestrate RepoKit workflows (/repokit-analyze, /repokit-fix, /repokit-improve, /repokit-apply, /repokit-verify, /repokit-pr, /repokit-triage)."
+    },
+    {
+      "name": "repokit-analyze",
+      "path": "skills/repokit-analyze/SKILL.md",
+      "command": "commands/repokit-analyze.md"
+    },
+    {
+      "name": "repokit-fix",
+      "path": "skills/repokit-fix/SKILL.md",
+      "command": "commands/repokit-fix.md"
+    },
+    {
+      "name": "repokit-improve",
+      "path": "skills/repokit-improve/SKILL.md",
+      "command": "commands/repokit-improve.md"
+    },
+    {
+      "name": "repokit-apply",
+      "path": "skills/repokit-apply/SKILL.md",
+      "command": "commands/repokit-apply.md"
+    },
+    {
+      "name": "repokit-verify",
+      "path": "skills/repokit-verify/SKILL.md",
+      "command": "commands/repokit-verify.md"
+    },
+    {
+      "name": "repokit-pr",
+      "path": "skills/repokit-pr/SKILL.md",
+      "command": "commands/repokit-pr.md"
+    },
+    {
+      "name": "repokit-triage",
+      "path": "skills/repokit-triage/SKILL.md",
+      "command": "commands/repokit-triage.md"
+    }
+  ]
+}

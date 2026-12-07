@@ -1,0 +1,25 @@
+{
+  "name": "repokit",
+  "version": "2.0.0",
+  "description": "Evidence-based multi-iteration repository auditing, bug optimization, anti-bloat improvement, safe application, differential verification, PR review, and dependency triage.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "bin": {
+    "repokit": "./scripts/cli.mjs"
+  },
+  "scripts": {
+    "skill:install": "node scripts/cli.mjs install",
+    "skill:install:all": "node scripts/cli.mjs install --target all",
+    "skill:update": "node scripts/cli.mjs update",
+    "skill:uninstall": "node scripts/cli.mjs uninstall",
+    "skill:dry-run": "node scripts/cli.mjs install --dry-run",
+    "skill:doctor": "node scripts/cli.mjs doctor",
+    "validate": "node scripts/validate-outputs.mjs",
+    "triage": "node scripts/triage-graph.mjs",
+    "isolate": "node scripts/isolate-repo.mjs",
+    "test": "node evaluations/run-evals.mjs"
+  }
+}

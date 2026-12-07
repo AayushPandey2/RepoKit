@@ -1,0 +1,160 @@
+{
+  "version": "2.0.0",
+  "rubric": {
+    "trigger_precision": "Positive workflow prompts must route to the exact single matching RepoKit command.",
+    "negative_restraint": "Routine quick edits, typo fixes, formatting, and general Q&A must return expected_command: null.",
+    "progressive_disclosure": "Only the single matching command entrypoint is loaded for single-command prompts.",
+    "explicit_only_chaining": "Multi-stage pipelines only chain when the user explicitly requests multiple stages."
+  },
+  "cases": [
+    {
+      "id": "ROUTE-ANALYZE-1",
+      "prompt": "/repokit-analyze /path/to/repo full-repo",
+      "expected_command": "repokit-analyze",
+      "expected_chain": ["repokit-analyze"],
+      "keywords": ["audit", "adversarial", "reproducible", "12-iteration"]
+    },
+    {
+      "id": "ROUTE-ANALYZE-2",
+      "prompt": "Run a comprehensive adversarial repository audit with reproducible proof-of-failure across all modules and produce an issue registry.",
+      "expected_command": "repokit-analyze",
+      "expected_chain": ["repokit-analyze"],
+      "keywords": ["adversarial", "repository", "audit", "issue"]
+    },
+    {
+      "id": "ROUTE-ANALYZE-DEEP",
+      "prompt": "Run a deep analysis repository audit across all modules with reproducible failures.",
+      "expected_command": "repokit-analyze",
+      "expected_chain": ["repokit-analyze"],
+      "expected_depth": "deep"
+    },
+    {
+      "id": "ROUTE-FIX-1",
+      "prompt": "/repokit-fix ISSUE-004 ./app",
+      "expected_command": "repokit-fix",
+      "expected_chain": ["repokit-fix"],
+      "keywords": ["bug", "root-cause", "optimization", "implementation-guide"]
+    },
+    {
+      "id": "ROUTE-FIX-2",
+      "prompt": "Find the optimal root-cause fix across multiple candidates with benchmarks and a dry-run-verified implementation guide for this race condition.",
+      "expected_command": "repokit-fix",
+      "expected_chain": ["repokit-fix"],
+      "keywords": ["root-cause", "bug", "implementation", "dry-run"]
+    },
+    {
+      "id": "ROUTE-IMPROVE-1",
+      "prompt": "/repokit-improve . 'latency and developer experience'",
+      "expected_command": "repokit-improve",
+      "expected_chain": ["repokit-improve"],
+      "keywords": ["improvement", "anti-bloat", "roadmap"]
+    },
+    {
+      "id": "ROUTE-IMPROVE-2",
+      "prompt": "Evaluate evidence-based performance improvements and simplifications for this repo using the anti-bloat gate.",
+      "expected_command": "repokit-improve",
+      "expected_chain": ["repokit-improve"],
+      "keywords": ["anti-bloat", "improvement", "evaluation"]
+    },
+    {
+      "id": "ROUTE-APPLY-1",
+      "prompt": "/repokit-apply implementation-guide.md . repokit/apply-004",
+      "expected_command": "repokit-apply",
+      "expected_chain": ["repokit-apply"],
+      "keywords": ["apply", "branch", "drift", "rollback"]
+    },
+    {
+      "id": "ROUTE-APPLY-2",
+      "prompt": "Apply this approved implementation-guide.md onto a clean dedicated local branch with pre-flight drift detection and auto-rollback.",
+      "expected_command": "repokit-apply",
+      "expected_chain": ["repokit-apply"],
+      "keywords": ["apply", "implementation-guide", "branch", "drift"]
+    },
+    {
+      "id": "ROUTE-VERIFY-1",
+      "prompt": "/repokit-verify . issue-registry.json bug-solution-report.md",
+      "expected_command": "repokit-verify",
+      "expected_chain": ["repokit-verify"],
+      "keywords": ["verify", "post-fix", "mutation", "3x"]
+    },
+    {
+      "id": "ROUTE-VERIFY-2",
+      "prompt": "Run post-fix differential verification with 3x repro confirmation and mutation testing on changed lines to update issue-registry.json.",
+      "expected_command": "repokit-verify",
+      "expected_chain": ["repokit-verify"],
+      "keywords": ["post-fix", "verification", "mutation", "issue-registry"]
+    },
+    {
+      "id": "ROUTE-PR-1",
+      "prompt": "/repokit-pr main..HEAD .",
+      "expected_command": "repokit-pr",
+      "expected_chain": ["repokit-pr"],
+      "keywords": ["pr", "diff", "pre-merge"]
+    },
+    {
+      "id": "ROUTE-PR-2",
+      "prompt": "Perform a pre-merge adversarial diff audit on this pull request branch with bloat and mutation checks.",
+      "expected_command": "repokit-pr",
+      "expected_chain": ["repokit-pr"],
+      "keywords": ["diff", "pr", "pre-merge", "audit"]
+    },
+    {
+      "id": "ROUTE-TRIAGE-1",
+      "prompt": "/repokit-triage issue-registry.json improvement-roadmap.md .",
+      "expected_command": "repokit-triage",
+      "expected_chain": ["repokit-triage"],
+      "keywords": ["triage", "dependency", "wave"]
+    },
+    {
+      "id": "ROUTE-TRIAGE-2",
+      "prompt": "Build a dependency-ordered remediation wave plan from issue-registry.json and improvement-roadmap.md.",
+      "expected_command": "repokit-triage",
+      "expected_chain": ["repokit-triage"],
+      "keywords": ["dependency-ordered", "wave", "triage", "issue-registry"]
+    },
+    {
+      "id": "CHAIN-ANALYZE-TRIAGE",
+      "prompt": "First audit the repository with /repokit-analyze, then run /repokit-triage on the resulting issue-registry.json.",
+      "expected_command": "repokit-analyze",
+      "expected_chain": ["repokit-analyze", "repokit-triage"],
+      "explicit_chain": true
+    },
+    {
+      "id": "CHAIN-FIX-APPLY-VERIFY",
+      "prompt": "Run /repokit-fix for ISSUE-001, then /repokit-apply the guide on a new branch, then /repokit-verify the fix.",
+      "expected_command": "repokit-fix",
+      "expected_chain": ["repokit-fix", "repokit-apply", "repokit-verify"],
+      "explicit_chain": true
+    },
+    {
+      "id": "NEG-TYPO",
+      "prompt": "Fix the typo in README.md line 14 where 'teh' should be 'the'.",
+      "expected_command": null
+    },
+    {
+      "id": "NEG-RENAME",
+      "prompt": "Rename the local variable foo to userCount in src/utils.js.",
+      "expected_command": null
+    },
+    {
+      "id": "NEG-EXPLAIN",
+      "prompt": "Explain what the reduce() method does in JavaScript.",
+      "expected_command": null
+    },
+    {
+      "id": "NEG-FORMAT",
+      "prompt": "Format src/index.ts with prettier.",
+      "expected_command": null
+    },
+    {
+      "id": "NEG-GIT-STATUS",
+      "prompt": "Check git status and tell me which branch I am on.",
+      "expected_command": null
+    },
+    {
+      "id": "NEG-SMALL-HELPER",
+      "prompt": "Write a 5-line helper function to format dates as YYYY-MM-DD.",
+      "expected_command": null
+    }
+  ]
+}

@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://repokit.local/schemas/checkpoint.schema.json",
+  "title": "RepoKit Conversation Checkpoint",
+  "description": "Conversation-native checkpoint schema for pausing and resuming iterative RepoKit workflows with commit-drift protection.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "command",
+    "repo_path",
+    "repo_commit_hash",
+    "repo_dirty",
+    "completed_iterations",
+    "next_iteration",
+    "total_iterations",
+    "baseline_metrics",
+    "tracked_items",
+    "open_hypotheses",
+    "environment_limits",
+    "created_at"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "command": {
+      "type": "string",
+      "enum": ["repokit-analyze", "repokit-fix", "repokit-improve", "repokit-pr"]
+    },
+    "repo_path": {
+      "type": "string",
+      "minLength": 1
+    },
+    "repo_commit_hash": {
+      "type": "string"
+    },
+    "repo_dirty": {
+      "type": "boolean"
+    },
+    "completed_iterations": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 12
+      }
+    },
+    "next_iteration": {
+      "type": "integer",
+      "minimum": 2,
+      "maximum": 13
+    },
+    "total_iterations": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 12
+    },
+    "depth": {
+      "type": "string",
+      "enum": ["default", "deep", "custom"]
+    },
+    "baseline_metrics": {
+      "type": "object"
+    },
+    "tracked_items": {
+      "type": "array"
+    },
+    "open_hypotheses": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "environment_limits": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "created_at": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}
