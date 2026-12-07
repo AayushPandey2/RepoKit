@@ -1,0 +1,581 @@
+#!/usr/bin/env node
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
+const ACTIONABLE_STATUSES = new Set(["CONFIRMED", "INTERMITTENT", "PARTIAL", "REOPENED"]);
+const SEV_RANK = { P0: 0, P1: 1, P2: 2, P3: 3, P4: 4, "N/A": 5 };
+
+export function normalizeFilePath(spec) {
+  let s = String(spec || "").trim().replace(/^`+|`+$/g, "");
+  // Strip trailing :12 or :12-45 or (lines 12-45)
+  s = s.replace(/:\d+(?:-\d+)?$/, "").replace(/\s*\([^)]*\)$/, "").trim();
+  s = s.replace(/^\.\//, "").replace(/\\/g, "/");
+  return s;
+}
+
+function normalizeRootCause(rc) {
+  return String(rc || "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function maxSeverity(sevs) {
+  let best = "N/A";
+  for (const s of sevs) {
+    if (s in SEV_RANK && SEV_RANK[s] < SEV_RANK[best]) {
+      best = s;
+    }
+  }
+  return best;
+}
+
+export function parseRoadmapProposals(rawText) {
+  const trimmed = String(rawText || "").trim();
+  if (!trimmed) return [];
+  if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
+    const parsed = JSON.parse(trimmed);
+    const arr = Array.isArray(parsed) ? parsed : parsed.proposals || [];
+    return arr
+      .filter((p) => String(p.status || "").toUpperCase() === "APPROVED")
+      .map((p) => ({
+        id: String(p.id),
+        title: String(p.title || p.id),
+        tier: Number.isInteger(p.tier) ? p.tier : 2,
+        target_files: (p.target_files || []).map(normalizeFilePath).filter(Boolean),
+      }));
+  }
+
+  const proposals = [];
+  const headingRe = /^###\s+(PROP-[A-Za-z0-9_-]+):\s*(.+)$/gm;
+  const matches = [];
+  let m;
+  while ((m = headingRe.exec(trimmed)) !== null) {
+    matches.push({ id: m[1], title: m[2].trim(), start: m.index });
+  }
+  for (let i = 0; i < matches.length; i += 1) {
+    const start = matches[i].start;
+    const nextTop = trimmed.slice(start + 1).search(/\n##\s+/);
+    const nextProp = i + 1 < matches.length ? matches[i + 1].start : trimmed.length;
+    const end = Math.min(nextProp, nextTop === -1 ? trimmed.length : start + 1 + nextTop);
+    const sec = trimmed.slice(start, end);
+
+    const statusM = sec.match(/^\s*-\s*Status:\s*(.+)$/im);
+    if (!statusM || !/\bAPPROVED\b/i.test(statusM[1])) continue;
+
+    const filesM = sec.match(/^\s*-\s*Target files and components:\s*(.+)$/im);
+    const files = [];
+    if (filesM) {
+      const line = filesM[1];
+      const backticks = [...line.matchAll(/`([^`]+)`/g)].map((x) => x[1]);
+      const tokens =
+        backticks.length > 0
+          ? backticks
+          : line.split(/[,;]+/).map((x) => x.trim());
+      for (const t of tokens) {
+        const norm = normalizeFilePath(t);
+        if (norm) files.push(norm);
+      }
+    }
+
+    const tierM = sec.match(/\bTier\s*([123])\b/i);
+    proposals.push({
+      id: matches[i].id,
+      title: matches[i].title,
+      tier: tierM ? parseInt(tierM[1], 10) : 2,
+      target_files: [...new Set(files)],
+    });
+  }
+  return proposals;
+}
+
+function findCycles(ids, edgesFromBlockerToBlocked) {
+  const state = new Map();
+  const stack = [];
+  const cycles = [];
+  const seen = new Set();
+
+  function dfs(u) {
+    state.set(u, 1);
+    stack.push(u);
+    for (const v of edgesFromBlockerToBlocked.get(u) || []) {
+      const st = state.get(v);
+      if (st === 1) {
+        const idx = stack.indexOf(v);
+        const cyc = [...stack.slice(idx), v];
+        const minNode = cyc.slice(0, -1).reduce((a, b) => (a < b ? a : b));
+        const rot = cyc.indexOf(minNode);
+        const key = [...cyc.slice(rot, -1), ...cyc.slice(0, rot), minNode].join("->");
+        if (!seen.has(key)) {
+          seen.add(key);
+          cycles.push(cyc);
+        }
+      } else if (!st) {
+        dfs(v);
+      }
+    }
+    stack.pop();
+    state.set(u, 2);
+  }
+
+  for (const id of ids) {
+    if (!state.get(id)) dfs(id);
+  }
+  return cycles;
+}
+
+function computeReachable(startId, adj) {
+  const visited = new Set();
+  const queue = [...(adj.get(startId) || [])];
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    if (visited.has(cur) || cur === startId) continue;
+    visited.add(cur);
+    for (const nxt of adj.get(cur) || []) {
+      if (!visited.has(nxt)) queue.push(nxt);
+    }
+  }
+  return visited.size;
+}
+
+function makeUnionFind(items) {
+  const parent = new Map(items.map((id) => [id, id]));
+  function find(x) {
+    while (parent.get(x) !== x) {
+      parent.set(x, parent.get(parent.get(x)));
+      x = parent.get(x);
+    }
+    return x;
+  }
+  function union(a, b) {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent.set(rb, ra);
+  }
+  return { find, union };
+}
+
+export function buildTriagePlan(issues, proposals = [], repoPath = "") {
+  const excluded = {
+    blocked: [],
+    suspected: [],
+    verified_fixed: [],
+    disproved: [],
+    duplicate: [],
+  };
+
+  const actionable = [];
+  for (const iss of issues) {
+    if (ACTIONABLE_STATUSES.has(iss.status)) {
+      actionable.push(iss);
+    } else if (iss.status === "BLOCKED") excluded.blocked.push(iss.id);
+    else if (iss.status === "SUSPECTED") excluded.suspected.push(iss.id);
+    else if (iss.status === "VERIFIED_FIXED") excluded.verified_fixed.push(iss.id);
+    else if (iss.status === "DISPROVED") excluded.disproved.push(iss.id);
+    else if (iss.status === "DUPLICATE") excluded.duplicate.push(iss.id);
+  }
+
+  const actionableMap = new Map(actionable.map((x) => [x.id, x]));
+  const actionableIds = actionable.map((x) => x.id).sort();
+
+  // Edge: blocker -> blocked (blocker must finish before blocked)
+  const dependents = new Map(actionableIds.map((id) => [id, []]));
+  const blockersOf = new Map(actionableIds.map((id) => [id, []]));
+
+  for (const iss of actionable) {
+    for (const bid of iss.blocking_ids || []) {
+      if (actionableMap.has(bid) && bid !== iss.id) {
+        dependents.get(bid).push(iss.id);
+        blockersOf.get(iss.id).push(bid);
+      }
+    }
+  }
+
+  const cycles = findCycles(actionableIds, dependents);
+  const cycleMembers = new Set(cycles.flat());
+
+  const directUnblocks = new Map();
+  const transitiveUnblocks = new Map();
+  for (const id of actionableIds) {
+    directUnblocks.set(id, (dependents.get(id) || []).length);
+    transitiveUnblocks.set(id, computeReachable(id, dependents));
+  }
+
+  // Kahn's topological layering over acyclic actionable nodes
+  const acyclicIds = actionableIds.filter((id) => !cycleMembers.has(id));
+  const inDegree = new Map(
+    acyclicIds.map((id) => [
+      id,
+      (blockersOf.get(id) || []).filter((b) => !cycleMembers.has(b)).length,
+    ])
+  );
+
+  const rawBugWaves = [];
+  let frontier = acyclicIds.filter((id) => inDegree.get(id) === 0).sort();
+  while (frontier.length > 0) {
+    rawBugWaves.push(frontier);
+    const next = [];
+    for (const u of frontier) {
+      for (const v of dependents.get(u) || []) {
+        if (cycleMembers.has(v)) continue;
+        inDegree.set(v, inDegree.get(v) - 1);
+        if (inDegree.get(v) === 0) next.push(v);
+      }
+    }
+    frontier = next.sort();
+  }
+
+  const normalizedIssueFiles = new Map();
+  for (const iss of actionable) {
+    normalizedIssueFiles.set(
+      iss.id,
+      [...new Set((iss.affected_files || []).map(normalizeFilePath).filter(Boolean))].sort()
+    );
+  }
+
+  let batchCounter = 0;
+  function batchWaveItems(ids, isCycleWave = false) {
+    const uf = makeUnionFind(ids);
+    for (let i = 0; i < ids.length; i += 1) {
+      for (let j = i + 1; j < ids.length; j += 1) {
+        const a = ids[i];
+        const b = ids[j];
+        const filesA = new Set(normalizedIssueFiles.get(a));
+        const sharesFile = normalizedIssueFiles.get(b).some((f) => filesA.has(f));
+        const rcA = normalizeRootCause(actionableMap.get(a).root_cause);
+        const rcB = normalizeRootCause(actionableMap.get(b).root_cause);
+        const sharesRoot = rcA.length > 0 && rcA === rcB;
+        if (sharesFile || sharesRoot || isCycleWave) {
+          uf.union(a, b);
+        }
+      }
+    }
+    const groups = new Map();
+    for (const id of ids) {
+      const root = uf.find(id);
+      if (!groups.has(root)) groups.set(root, []);
+      groups.get(root).push(id);
+    }
+
+    const batches = [];
+    for (const memberIds of groups.values()) {
+      memberIds.sort();
+      const files = new Set();
+      const sevs = [];
+      let dUnblock = 0;
+      let tUnblock = 0;
+      for (const mid of memberIds) {
+        for (const f of normalizedIssueFiles.get(mid)) files.add(f);
+        sevs.push(actionableMap.get(mid).severity);
+        dUnblock += directUnblocks.get(mid) || 0;
+        tUnblock = Math.max(tUnblock, transitiveUnblocks.get(mid) || 0);
+      }
+      const mSev = maxSeverity(sevs);
+      const sharedFiles = [...files].sort();
+      const repoArg = repoPath ? ` --repo "${repoPath}"` : "";
+      const leadId = memberIds[0];
+      const extraIds = memberIds.length > 1 ? ` (plus ${memberIds.slice(1).join(", ")})` : "";
+      const rationaleParts = [];
+      if (isCycleWave) rationaleParts.push("Breaks dependency cycle in blocking_ids");
+      if (memberIds.length > 1) rationaleParts.push("Batched due to shared files or shared root cause");
+      if (tUnblock > 0) rationaleParts.push(`Unblocks ${tUnblock} downstream issue(s)`);
+      if (rationaleParts.length === 0) rationaleParts.push("Independent actionable issue at current frontier");
+
+      batches.push({
+        _sortSev: SEV_RANK[mSev],
+        _sortUnblock: tUnblock,
+        kind: "bug",
+        item_ids: memberIds,
+        shared_files: sharedFiles,
+        max_severity: mSev,
+        direct_unblocks: dUnblock,
+        transitive_unblocks: tUnblock,
+        rationale: rationaleParts.join("; "),
+        command_invocation: `/repokit-fix ${leadId}${extraIds}${repoArg}`,
+      });
+    }
+
+    batches.sort((a, b) => {
+      if (a._sortSev !== b._sortSev) return a._sortSev - b._sortSev;
+      if (a._sortUnblock !== b._sortUnblock) return b._sortUnblock - a._sortUnblock;
+      return a.item_ids[0].localeCompare(b.item_ids[0]);
+    });
+
+    return batches.map((b) => {
+      batchCounter += 1;
+      const { _sortSev, _sortUnblock, ...clean } = b;
+      return { batch_id: `BATCH-${String(batchCounter).padStart(2, "0")}`, ...clean };
+    });
+  }
+
+  const waves = [];
+  const fileWaveMap = new Map(); // normalized file -> highest bug wave index (1-based)
+  let highestP0P1Wave = 0;
+
+  rawBugWaves.forEach((ids, idx) => {
+    const waveNum = idx + 1;
+    const batches = batchWaveItems(ids, false);
+    for (const b of batches) {
+      for (const f of b.shared_files) {
+        fileWaveMap.set(f, Math.max(fileWaveMap.get(f) || 0, waveNum));
+      }
+      if (b.max_severity === "P0" || b.max_severity === "P1") {
+        highestP0P1Wave = Math.max(highestP0P1Wave, waveNum);
+      }
+    }
+    waves.push({
+      wave: waveNum,
+      parallel_safe: batches.length > 1,
+      batches,
+    });
+  });
+
+  if (cycleMembers.size > 0) {
+    const waveNum = waves.length + 1;
+    const batches = batchWaveItems([...cycleMembers].sort(), true);
+    for (const b of batches) {
+      for (const f of b.shared_files) {
+        fileWaveMap.set(f, Math.max(fileWaveMap.get(f) || 0, waveNum));
+      }
+    }
+    waves.push({
+      wave: waveNum,
+      parallel_safe: false,
+      batches,
+    });
+  }
+
+  // Schedule approved improvements after overlapping bugs
+  if (proposals.length > 0) {
+    const propBuckets = new Map();
+    for (const prop of proposals) {
+      let minWave = prop.tier === 1 ? highestP0P1Wave + 1 : waves.length + 1;
+      for (const f of prop.target_files) {
+        if (fileWaveMap.has(f)) {
+          minWave = Math.max(minWave, fileWaveMap.get(f) + 1);
+        }
+      }
+      if (minWave < 1) minWave = 1;
+      if (!propBuckets.has(minWave)) propBuckets.set(minWave, []);
+      propBuckets.get(minWave).push(prop);
+    }
+
+    const sortedPropWaves = [...propBuckets.keys()].sort((a, b) => a - b);
+    for (const targetWave of sortedPropWaves) {
+      const propsHere = propBuckets.get(targetWave);
+      const ids = propsHere.map((p) => p.id).sort();
+      const propMap = new Map(propsHere.map((p) => [p.id, p]));
+      const uf = makeUnionFind(ids);
+      for (let i = 0; i < ids.length; i += 1) {
+        for (let j = i + 1; j < ids.length; j += 1) {
+          const filesA = new Set(propMap.get(ids[i]).target_files);
+          if (propMap.get(ids[j]).target_files.some((f) => filesA.has(f))) {
+            uf.union(ids[i], ids[j]);
+          }
+        }
+      }
+      const groups = new Map();
+      for (const id of ids) {
+        const r = uf.find(id);
+        if (!groups.has(r)) groups.set(r, []);
+        groups.get(r).push(id);
+      }
+
+      const impBatches = [];
+      for (const gIds of groups.values()) {
+        gIds.sort();
+        const files = new Set();
+        const overlapNotes = [];
+        for (const gid of gIds) {
+          for (const f of propMap.get(gid).target_files) {
+            files.add(f);
+            if (fileWaveMap.has(f)) overlapNotes.push(f);
+          }
+        }
+        batchCounter += 1;
+        const repoArg = repoPath ? ` --repo "${repoPath}"` : "";
+        const rationale =
+          overlapNotes.length > 0
+            ? `Approved improvement scheduled after bug wave(s) touching ${[...new Set(overlapNotes)].join(", ")}`
+            : `Approved Tier-${propMap.get(gIds[0]).tier} improvement with no overlapping open bugs`;
+        impBatches.push({
+          batch_id: `BATCH-${String(batchCounter).padStart(2, "0")}`,
+          kind: "improvement",
+          item_ids: gIds,
+          shared_files: [...files].sort(),
+          max_severity: "N/A",
+          direct_unblocks: 0,
+          transitive_unblocks: 0,
+          rationale,
+          command_invocation: `/repokit-apply ${gIds[0]}${repoArg}`,
+        });
+      }
+
+      // If targetWave corresponds to an existing bug wave, insert/merge safely?
+      // Better: keep improvement batches in their wave slot if <= waves.length ONLY when file-disjoint,
+      // otherwise append a dedicated wave; sequential wave numbering is applied right after.
+      const existingWave = waves.find((w) => w.wave === targetWave);
+      if (existingWave) {
+        const usedBugFiles = new Set(existingWave.batches.flatMap((b) => b.shared_files));
+        const hasCollision = impBatches.some((b) =>
+          b.shared_files.some((f) => usedBugFiles.has(f))
+        );
+        if (!hasCollision) {
+          existingWave.batches.push(...impBatches);
+          existingWave.parallel_safe = existingWave.batches.length > 1;
+        } else {
+          waves.push({
+            wave: waves.length + 1,
+            parallel_safe: impBatches.length > 1,
+            batches: impBatches,
+          });
+        }
+      } else {
+        waves.push({
+          wave: waves.length + 1,
+          parallel_safe: impBatches.length > 1,
+          batches: impBatches,
+        });
+      }
+    }
+  }
+
+  // Renumber waves sequentially 1..W
+  waves.forEach((w, idx) => {
+    w.wave = idx + 1;
+  });
+
+  return {
+    generated_at: new Date().toISOString(),
+    summary: {
+      total_issues: issues.length,
+      actionable_issues: actionable.length,
+      blocked_issues: excluded.blocked.length,
+      proposal_count: proposals.length,
+      wave_count: waves.length,
+      cycles_detected: cycles.length,
+    },
+    cycles,
+    waves,
+    excluded,
+  };
+}
+
+export function renderTriageMarkdown(plan, issues) {
+  const lines = [
+    "# RepoKit Triage Plan",
+    "",
+    `- **Generated:** ${plan.generated_at}`,
+    `- **Total Issues:** ${plan.summary.total_issues} (${plan.summary.actionable_issues} actionable, ${plan.summary.blocked_issues} blocked)`,
+    `- **Approved Improvements Merged:** ${plan.summary.proposal_count}`,
+    `- **Execution Waves:** ${plan.summary.wave_count}`,
+    `- **Dependency Cycles Detected:** ${plan.summary.cycles_detected}`,
+    "",
+  ];
+
+  if (plan.cycles.length > 0) {
+    lines.push("## Dependency Cycles Alert", "");
+    for (const cyc of plan.cycles) {
+      lines.push(`- Cycle: \`${cyc.join(" -> ")}\``);
+    }
+    lines.push("");
+  }
+
+  lines.push("## Dependency Graph", "", "```mermaid", "flowchart TD");
+  const issueIds = new Set(issues.map((i) => i.id));
+  for (const iss of issues) {
+    const safeTitle = `${iss.id} (${iss.severity} ${iss.status})`.replace(/"/g, "'");
+    lines.push(`  ${iss.id}["${safeTitle}"]`);
+    for (const bid of iss.blocking_ids || []) {
+      if (issueIds.has(bid)) {
+        lines.push(`  ${bid} --> ${iss.id}`);
+      }
+    }
+  }
+  lines.push("```", "", "## Execution Waves", "");
+
+  if (plan.waves.length === 0) {
+    lines.push("No actionable issues or approved improvements found.", "");
+  } else {
+    for (const w of plan.waves) {
+      lines.push(
+        `### Wave ${w.wave} (${w.parallel_safe ? "Parallel-Safe Across Batches" : "Sequential"})`,
+        ""
+      );
+      lines.push("| Batch | Kind | Items | Max Severity | Transitive Unblocks | Shared Files | Rationale |");
+      lines.push("|---|---|---|---|---:|---|---|");
+      for (const b of w.batches) {
+        lines.push(
+          `| ${b.batch_id} | ${b.kind} | ${b.item_ids.join(", ")} | ${b.max_severity} | ${b.transitive_unblocks} | ${b.shared_files.join(", ") || "—"} | ${b.rationale} |`
+        );
+      }
+      lines.push("", "**Commands:**", "");
+      for (const b of w.batches) {
+        lines.push(`- \`${b.batch_id}\`: \`${b.command_invocation}\``);
+      }
+      lines.push("");
+    }
+  }
+
+  lines.push("## Excluded / Non-Actionable Issues", "");
+  for (const [bucket, ids] of Object.entries(plan.excluded)) {
+    lines.push(`- **${bucket}:** ${ids.length > 0 ? ids.join(", ") : "none"}`);
+  }
+  lines.push("");
+  return lines.join("\n");
+}
+
+function parseArgs(argv) {
+  const opts = { format: "json", issues: "-" };
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === "--issues") opts.issues = argv[++i];
+    else if (a === "--roadmap") opts.roadmap = argv[++i];
+    else if (a === "--repo") opts.repo = argv[++i];
+    else if (a === "--format") opts.format = argv[++i];
+    else if (a === "--help" || a === "-h") opts.help = true;
+    else throw new Error(`Unknown flag: ${a}`);
+  }
+  return opts;
+}
+
+function main() {
+  try {
+    const opts = parseArgs(process.argv.slice(2));
+    if (opts.help) {
+      console.log(
+        "Usage: triage-graph.mjs --issues <path|-> [--roadmap <path>] [--repo <path>] [--format json|markdown]"
+      );
+      process.exit(0);
+    }
+    const rawIssues =
+      !opts.issues || opts.issues === "-"
+        ? fs.readFileSync(0, "utf8")
+        : fs.readFileSync(path.resolve(opts.issues), "utf8");
+    const issues = JSON.parse(rawIssues);
+    if (!Array.isArray(issues)) {
+      throw new Error("Issues input must be a JSON array.");
+    }
+    let proposals = [];
+    if (opts.roadmap) {
+      const rawRoadmap = fs.readFileSync(path.resolve(opts.roadmap), "utf8");
+      proposals = parseRoadmapProposals(rawRoadmap);
+    }
+    const plan = buildTriagePlan(issues, proposals, opts.repo || "");
+    if (opts.format === "markdown") {
+      console.log(renderTriageMarkdown(plan, issues));
+    } else if (opts.format === "json") {
+      console.log(JSON.stringify(plan, null, 2));
+    } else {
+      throw new Error(`Unsupported --format "${opts.format}". Use json or markdown.`);
+    }
+  } catch (err) {
+    console.error(`Error: ${err.message}`);
+    process.exit(2);
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main();
+}
