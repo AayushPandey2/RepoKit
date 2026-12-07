@@ -19,6 +19,7 @@ const COPY_INCLUDE = [
   ".skills.json",
   "package.json",
   "commands",
+  "references",
   "skills",
   "schemas",
   "scripts",
@@ -218,7 +219,20 @@ export function runDoctor({ target = "agents", home = os.homedir() }) {
       errors.push(`Invalid schema ${s}: ${err.message}`);
     }
   }
-  checks.push(`local manifest entries (${manifest.entries.length}) + schemas (3)`);
+  const refFiles = [
+    "references/report-templates.md",
+    "references/checkpoint-protocol.md",
+    "references/deep-analyze.md",
+    "references/deep-fix.md",
+    "references/deep-improve.md",
+    "references/deep-pr.md",
+  ];
+  for (const rf of refFiles) {
+    if (!fs.existsSync(path.join(REPO_ROOT, rf))) {
+      errors.push(`Missing reference file: ${rf}`);
+    }
+  }
+  checks.push(`local manifest entries (${manifest.entries.length}) + schemas (3) + references (${refFiles.length})`);
 
   // 3. Target installation checks
   const targets = resolveTargets(target, home);

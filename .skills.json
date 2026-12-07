@@ -1,9 +1,10 @@
 {
   "name": "repokit",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Evidence-based multi-iteration repository auditing, bug optimization, anti-bloat improvement, safe application, differential verification, PR review, and dependency triage.",
   "entrypoint": "SKILL.md",
   "commands_dir": "commands",
+  "references_dir": "references",
   "skills_dir": "skills",
   "discovery_roots": [
     ".agents/skills",

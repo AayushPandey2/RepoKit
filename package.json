@@ -1,6 +1,6 @@
 {
   "name": "repokit",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Evidence-based multi-iteration repository auditing, bug optimization, anti-bloat improvement, safe application, differential verification, PR review, and dependency triage.",
   "type": "module",
   "license": "MIT",

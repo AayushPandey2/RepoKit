@@ -1,5 +1,5 @@
 {
-  "version": "2.0.0",
+  "version": "2.1.0",
   "rubric": {
     "trigger_precision": "Positive workflow prompts must route to the exact single matching RepoKit command.",
     "negative_restraint": "Routine quick edits, typo fixes, formatting, and general Q&A must return expected_command: null.",
@@ -27,6 +27,13 @@
       "expected_command": "repokit-analyze",
       "expected_chain": ["repokit-analyze"],
       "expected_depth": "deep"
+    },
+    {
+      "id": "ROUTE-CHECKPOINT-RESUME",
+      "prompt": "Resume /repokit-analyze from repokit-checkpoint.json at iteration 5.",
+      "expected_command": "repokit-analyze",
+      "expected_chain": ["repokit-analyze"],
+      "keywords": ["checkpoint", "resume"]
     },
     {
       "id": "ROUTE-FIX-1",
@@ -154,6 +161,21 @@
     {
       "id": "NEG-SMALL-HELPER",
       "prompt": "Write a 5-line helper function to format dates as YYYY-MM-DD.",
+      "expected_command": null
+    },
+    {
+      "id": "NEG-DOCSTRING",
+      "prompt": "Add a docstring comment to parseConfig in src/config.py.",
+      "expected_command": null
+    },
+    {
+      "id": "NEG-BUMP-DEP",
+      "prompt": "Bump lodash from 4.17.20 to 4.17.21 in package.json.",
+      "expected_command": null
+    },
+    {
+      "id": "NEG-REGEX-EXPLAIN",
+      "prompt": "Explain what this 3-line regex does.",
       "expected_command": null
     }
   ]

@@ -1,59 +1,50 @@
 ---
 name: repokit
 description: >-
-  Orchestrate evidence-based multi-iteration repository engineering workflows
-  via /repokit-analyze (3-iter default / 12-iter deep audit), /repokit-fix
-  (3-iter default / 12-iter deep bug optimization), /repokit-improve (3-iter
-  default / 10-iter deep anti-bloat evaluation), /repokit-pr (2-iter default /
-  6-iter deep diff/PR audit), /repokit-triage (dependency wave planning),
-  /repokit-apply (verified branch application), and /repokit-verify (6-gate
-  post-fix verification). Use only for rigorous audits, optimization, triage,
-  PR review, or verified fix application; do not use for quick one-off edits,
-  typo fixes, formatting, or general coding questions.
+  Orchestrate evidence-based repository workflows via /repokit-analyze
+  (3-iter default / 12-iter deep audit), /repokit-fix (3-iter default / 12-iter
+  deep bug optimization), /repokit-improve (3-iter default / 10-iter deep
+  anti-bloat evaluation), /repokit-pr (2-iter default / 6-iter deep diff audit),
+  /repokit-triage (dependency wave planner), /repokit-apply (verified branch
+  application), and /repokit-verify (6-gate verification). Use only for
+  audits, root-cause optimization, triage, PR review, or verified branch
+  edits; do not use for quick edits, typo fixes, formatting, or general Q&A.
 ---
 
 # RepoKit
 
-RepoKit orchestrates closed-loop, evidence-based repository auditing, dependency triage, bug optimization, anti-bloat improvement, safe branch application, and post-fix verification.
+RepoKit runs closed-loop repository auditing, triage, bug optimization, anti-bloat evaluation, branch application, and post-fix verification in ASD-STE100.
 
-## Commands & Routing
+## Commands and Deliverables
 
-| Command | Entrypoint | Purpose | Conversation Deliverables (Strictly 2) |
+| Command | Entrypoint | Default / Deep | Conversation Deliverables (Strictly 2) |
 |---|---|---|---|
-| `/repokit-analyze` | [commands/repokit-analyze.md](commands/repokit-analyze.md) | 3-iter default / 12-iter deep repository audit | `repo-audit-report.md` + `issue-registry.json` |
-| `/repokit-pr` | [commands/repokit-pr.md](commands/repokit-pr.md) | 2-iter default / 6-iter deep diff/PR audit & anti-bloat gate | `pr-audit-report.md` + `pr-issue-registry.json` |
-| `/repokit-triage` | [commands/repokit-triage.md](commands/repokit-triage.md) | Deterministic topological wave & conflict planner | `triage-plan.md` + `triage-queue.json` |
-| `/repokit-fix` | [commands/repokit-fix.md](commands/repokit-fix.md) | 3-iter default / 12-iter deep bug optimization & dry run | `bug-solution-report.md` + `implementation-guide.md` |
-| `/repokit-improve` | [commands/repokit-improve.md](commands/repokit-improve.md) | 3-iter default / 10-iter deep anti-bloat evaluation | `improvement-roadmap.md` + `rejected-proposals.md` |
-| `/repokit-apply` | [commands/repokit-apply.md](commands/repokit-apply.md) | Drift-checked dedicated local branch application | `apply-report.md` + `rollback-plan.md` |
-| `/repokit-verify` | [commands/repokit-verify.md](commands/repokit-verify.md) | 6-gate post-fix mutation & regression re-audit | `verification-report.md` + `issue-registry.json` |
+| `/repokit-analyze` | [commands/repokit-analyze.md](commands/repokit-analyze.md) | `3` / `12` iters | `repo-audit-report.md` + `issue-registry.json` |
+| `/repokit-pr` | [commands/repokit-pr.md](commands/repokit-pr.md) | `2` / `6` iters | `pr-audit-report.md` + `pr-issue-registry.json` |
+| `/repokit-triage` | [commands/repokit-triage.md](commands/repokit-triage.md) | Graph | `triage-plan.md` + `triage-queue.json` |
+| `/repokit-fix` | [commands/repokit-fix.md](commands/repokit-fix.md) | `3` / `12` iters | `bug-solution-report.md` + `implementation-guide.md` |
+| `/repokit-improve` | [commands/repokit-improve.md](commands/repokit-improve.md) | `3` / `10` iters | `improvement-roadmap.md` + `rejected-proposals.md` |
+| `/repokit-apply` | [commands/repokit-apply.md](commands/repokit-apply.md) | Guided | `apply-report.md` + `rollback-plan.md` |
+| `/repokit-verify` | [commands/repokit-verify.md](commands/repokit-verify.md) | `6` gates | `verification-report.md` + `issue-registry.json` |
 
-## Progressive Disclosure, Depth & Chaining Rules
+## 3-Level Progressive Disclosure (Anti-Context-Rot)
 
-1. **Single-Command Loading:** Read ONLY the single command file matching the active request. Never preload unrelated command files into context.
-2. **Iteration Depth Policy:** Run **2–3 iterations by default** (`analyze`: 3, `fix`: 3, `improve`: 3, `pr`: 2). Expand to full Deep Mode (`12 / 12 / 10 / 6`) ONLY when the user explicitly requests `deep analysis`, `deep`, `full`, or `--deep`, or run exact `N` iterations when specified.
-3. **Single-Command Execution by Default:** Execute one command per request unless the user explicitly requests a multi-stage workflow.
-4. **Explicit-Only Chaining:** When chaining (e.g., `analyze -> triage -> fix -> apply -> verify`), load each stage's command file only when that stage begins.
+1. **Level 1 (`SKILL.md` / Wrapper):** Read only the router or matching wrapper first.
+2. **Level 2 (`commands/repokit-*.md`):** Read only the 1 matching command file. Never preload other commands.
+3. **Level 3 (`references/`):** Read [references/deep-analyze.md](references/deep-analyze.md) (or `deep-fix.md`, `deep-improve.md`, `deep-pr.md`) only for Deep Mode. Read [references/checkpoint-protocol.md](references/checkpoint-protocol.md) only when chunking or resuming. Read [references/report-templates.md](references/report-templates.md) only at the final reporting step.
+4. **Chaining:** Run 1 command per request unless the user explicitly asks to chain stages (`analyze -> triage -> fix -> apply -> verify`).
 
-## Cross-Command Handoffs
+## Depth and Execution Rules
 
-- `/repokit-analyze` or `/repokit-pr` -> `/repokit-triage` -> `/repokit-fix` (using `issue-registry.json`).
-- `/repokit-analyze` -> `/repokit-improve` (using `repo-audit-report.md`), and `improvement-roadmap.md` merges optionally into `/repokit-triage` and `/repokit-apply`.
-- `/repokit-fix` (`implementation-guide.md`) or `/repokit-improve` (`improvement-roadmap.md`) -> `/repokit-apply` -> `/repokit-verify`.
-- `/repokit-verify` transitions issues to `VERIFIED_FIXED`, `PARTIAL`, `REOPENED`, or `BLOCKED`; unresolved issues feed straight back into `/repokit-triage` or `/repokit-fix`.
-
-## Tooling, Guardrails & Checkpoints
-
-- **Isolation Guardrail:** [scripts/isolate-repo.mjs](scripts/isolate-repo.mjs) (`snapshot`, `create`, `verify-clean`, `cleanup`) runs read-only experiments in `os.tmpdir()` with push disabled (`DISABLED_BY_REPOKIT`).
-- **Deterministic Validators:** [scripts/validate-outputs.mjs](scripts/validate-outputs.mjs) enforces [schemas/](schemas/issue-registry.schema.json), semantic proof rules, weighted scoring math, and iteration ledgers.
-- **Triage Graph Engine:** [scripts/triage-graph.mjs](scripts/triage-graph.mjs) computes topological waves, cycles, and file-overlap batching ([triage-queue.schema.json](schemas/triage-queue.schema.json)).
-- **Checkpoints:** Chunked runs emit a conversation-only `repokit-checkpoint.json` matching [checkpoint.schema.json](schemas/checkpoint.schema.json) with commit-drift protection on resume.
+1. **Default Mode (`2-3` iterations):** Run in **one agent** to avoid subagent startup cost.
+2. **Deep Mode (`6-12` iterations):** Run only when the user asks for `deep`, `deep analysis`, `full`, or `--deep` (or custom count `N`). Use isolated subagents with `<= 500`-token summaries (fast model for mechanical sweeps), or split into 4-iteration checkpoints across fresh chats on single-agent hosts.
+3. **Sandbox Log Capture:** Run noisy commands via [scripts/isolate-repo.mjs](scripts/isolate-repo.mjs) `run-log` so full logs stay in `os.tmpdir()`.
+4. **Concise Reports:** Deliver signal-only reports with `<= 10`-line excerpts. Never paste raw test dumps into the conversation.
 
 ## Shared Hard Invariants
 
-1. **Production Isolation:** Read-only commands (`analyze`, `pr`, `triage`, `fix`, `improve`, `verify`) must never modify production files; `/repokit-apply` is the sole opt-in writer and operates exclusively on a clean new local branch (`repokit/apply-*`), never `main`/`master` and never pushing.
-2. **Safety Boundaries:** Never expose credentials, change remote repositories, push branches, or damage user data.
-3. **Observed Evidence Only:** Trust only executed results; never fabricate outputs, logs, or benchmarks; mark unrunnable checks `BLOCKED`.
-4. **Autonomous Completion:** Complete all requested iterations without unnecessary approval pauses.
-5. **Independent Review Roles:** Use isolated subagents when supported; otherwise execute each role as a separate pass and disclose this limit.
-6. **Conversation-Only Output Delivery:** Deliver strictly the 2 named report/registry outputs in the conversation only; never save report files to disk unless the user explicitly asks to save them.
+1. **Production Isolation:** Read-only commands must never change production files. Only `/repokit-apply` writes code, and only on a clean new local branch (`repokit/apply-*`), never `main`/`master` and never pushing.
+2. **Safety:** Never expose credentials, change remotes, or damage user data.
+3. **Observed Evidence:** Trust only executed results. Mark unrunnable checks `BLOCKED`.
+4. **Executable Gates:** Validate outputs with [scripts/validate-outputs.mjs](scripts/validate-outputs.mjs), graphs with [scripts/triage-graph.mjs](scripts/triage-graph.mjs), and sandboxes with [scripts/isolate-repo.mjs](scripts/isolate-repo.mjs) (`verify-clean` + `cleanup`).
+5. **Conversation-Only Outputs:** Deliver strictly 2 outputs in the conversation only unless the user asks to save them to disk.

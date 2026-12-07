@@ -707,6 +707,30 @@ export function validateMarkdownReport(type, markdown, options = {}) {
     }
   }
 
+  if (!options.allowLongLogs) {
+    const mdLines = markdown.split(/\r?\n/);
+    let inFence = false;
+    let fenceStart = 0;
+    let fenceChar = "";
+    for (let idx = 0; idx < mdLines.length; idx += 1) {
+      const line = mdLines[idx];
+      const fenceM = line.match(/^\s*(`{3,}|~{3,})/);
+      if (!inFence && fenceM) {
+        inFence = true;
+        fenceStart = idx + 1;
+        fenceChar = fenceM[1][0];
+      } else if (inFence && fenceM && fenceM[1][0] === fenceChar) {
+        const blockLen = idx + 1 - fenceStart - 1;
+        if (blockLen > 60) {
+          errors.push(
+            `Concise-report violation near line ${fenceStart}: fenced block has ${blockLen} lines (max 60). Keep full logs in sandbox and include only a <= 10-line excerpt.`
+          );
+        }
+        inFence = false;
+      }
+    }
+  }
+
   return {
     ok: errors.length === 0,
     errors,
@@ -734,7 +758,7 @@ export function validateOutput(type, rawText, options = {}) {
 }
 
 function parseArgs(argv) {
-  const opts = { json: false, input: "-", depth: "default", iterations: null };
+  const opts = { json: false, input: "-", depth: "default", iterations: null, allowLongLogs: false };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === "--type") {
@@ -749,6 +773,8 @@ function parseArgs(argv) {
         throw new Error(`--iterations must be a positive integer, got ${JSON.stringify(rawN)}`);
       }
       opts.iterations = parseInt(rawN, 10);
+    } else if (a === "--allow-long-logs") {
+      opts.allowLongLogs = true;
     } else if (a === "--json") {
       opts.json = true;
     } else if (a === "--help" || a === "-h") {
@@ -765,7 +791,7 @@ function main() {
     const opts = parseArgs(process.argv.slice(2));
     if (opts.help || !opts.type) {
       console.log(
-        `Usage: validate-outputs.mjs --type <${VALID_TYPES.join("|")}> [--input <path|->] [--depth default|deep] [--iterations N] [--json]`
+        `Usage: validate-outputs.mjs --type <${VALID_TYPES.join("|")}> [--input <path|->] [--depth default|deep] [--iterations N] [--allow-long-logs] [--json]`
       );
       process.exit(opts.help ? 0 : 2);
     }
@@ -776,6 +802,7 @@ function main() {
     const result = validateOutput(opts.type, raw, {
       depth: opts.depth,
       iterations: opts.iterations,
+      allowLongLogs: opts.allowLongLogs,
     });
     if (opts.json) {
       console.log(JSON.stringify({ type: opts.type, ...result }, null, 2));

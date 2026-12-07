@@ -131,10 +131,11 @@ check("YAML frontmatter valid across SKILL.md, 7 commands, and 7 wrappers", () =
   }
 });
 
-check("All relative Markdown links resolve across SKILL.md, commands/, and skills/", () => {
+check("All relative Markdown links resolve across SKILL.md, commands/, references/, and skills/", () => {
   const mdFiles = [
     "SKILL.md",
     ...fs.readdirSync(path.join(REPO_ROOT, "commands")).map((f) => path.join("commands", f)),
+    ...fs.readdirSync(path.join(REPO_ROOT, "references")).map((f) => path.join("references", f)),
     ...fs
       .readdirSync(path.join(REPO_ROOT, "skills"))
       .map((d) => path.join("skills", d, "SKILL.md")),
@@ -152,7 +153,7 @@ check("All relative Markdown links resolve across SKILL.md, commands/, and skill
   }
 });
 
-check("All 3 JSON schemas parse cleanly", () => {
+check("All 3 JSON schemas and 6 reference modules exist and parse cleanly", () => {
   for (const s of [
     "issue-registry.schema.json",
     "triage-queue.schema.json",
@@ -163,45 +164,51 @@ check("All 3 JSON schemas parse cleanly", () => {
     );
     assert.ok(parsed.$schema && parsed.title, `${s}: invalid schema header`);
   }
+  for (const rf of [
+    "report-templates.md",
+    "checkpoint-protocol.md",
+    "deep-analyze.md",
+    "deep-fix.md",
+    "deep-improve.md",
+    "deep-pr.md",
+  ]) {
+    const p = path.join(REPO_ROOT, "references", rf);
+    assert.ok(fs.existsSync(p) && fs.statSync(p).size > 0, `Missing reference ${rf}`);
+  }
 });
 
-check("Default Mode (2-3 iters) and Deep Mode (12/12/10/6 iters) preserved with 100% weights", () => {
+check("Default Mode (2-3 iters) in commands/ and Deep Mode (12/12/10/6) in references/ with 100% weights", () => {
   const specs = [
-    ["commands/repokit-analyze.md", 3, 12, 13],
-    ["commands/repokit-fix.md", 3, 12, 11],
-    ["commands/repokit-improve.md", 3, 10, 10],
-    ["commands/repokit-pr.md", 2, 6, 8],
+    ["commands/repokit-analyze.md", "references/deep-analyze.md", 3, 12],
+    ["commands/repokit-fix.md", "references/deep-fix.md", 3, 12],
+    ["commands/repokit-improve.md", "references/deep-improve.md", 3, 10],
+    ["commands/repokit-pr.md", "references/deep-pr.md", 2, 6],
   ];
-  for (const [rel, defIter, expIter, expSec] of specs) {
-    const text = fs.readFileSync(path.join(REPO_ROOT, rel), "utf8");
+  for (const [cmdRel, deepRel, defIter, expIter] of specs) {
+    const cmdText = fs.readFileSync(path.join(REPO_ROOT, cmdRel), "utf8");
+    const deepText = fs.readFileSync(path.join(REPO_ROOT, deepRel), "utf8");
     assert.ok(
-      text.includes(`#### Default Mode (${defIter} Iterations`),
-      `${rel}: missing Default Mode (${defIter} Iterations) section`
+      cmdText.includes(`#### Default Mode (${defIter} Iterations)`),
+      `${cmdRel}: missing Default Mode (${defIter} Iterations)`
     );
     assert.ok(
-      text.includes(`#### Deep Mode (${expIter} Iterations`),
-      `${rel}: missing Deep Mode (${expIter} Iterations) section`
+      cmdText.includes(`../${deepRel}`),
+      `${cmdRel}: missing lazy-load link to ../${deepRel}`
     );
-    const iters = [...text.matchAll(/^### Iteration (\d+) —/gm)].map((m) => Number(m[1]));
+    const iters = [...deepText.matchAll(/^### Iteration (\d+) —/gm)].map((m) => Number(m[1]));
     assert.deepEqual(
       iters,
       Array.from({ length: expIter }, (_, i) => i + 1),
-      `${rel}: iteration mismatch`
+      `${deepRel}: deep iteration mismatch`
     );
-    const secs = [...text.matchAll(/^## (\d+)\. /gm)].map((m) => Number(m[1]));
-    assert.deepEqual(
-      secs,
-      Array.from({ length: expSec }, (_, i) => i + 1),
-      `${rel}: section mismatch`
-    );
-    const weights = [...text.matchAll(/\|\s*(\d+)%\s*\|/g)]
+    const weights = [...cmdText.matchAll(/\|\s*(\d+)%\s*\|/g)]
       .map((m) => Number(m[1]))
       .filter((w) => w !== 100);
     if (weights.length > 0) {
       assert.equal(
         weights.reduce((a, b) => a + b, 0),
         100,
-        `${rel}: weights do not sum to 100%`
+        `${cmdRel}: weights do not sum to 100%`
       );
     }
   }
@@ -389,6 +396,11 @@ check("validate-outputs.mjs: default (2-3), deep (12/10/6), custom --iterations,
     runNode(VALIDATE_SCRIPT, ["--type", "pr-report"], makeMarkdownIterations(2, "Done.")).status,
     1
   );
+
+  // Concise-report log-bloat check: >60-line fenced code block fails
+  const bloatedBlock = Array.from({ length: 70 }, (_, i) => `log line ${i + 1}`).join("\n");
+  const bloatedReport = `${validDefaultAudit}\n\`\`\`text\n${bloatedBlock}\n\`\`\`\n`;
+  assert.equal(runNode(VALIDATE_SCRIPT, ["--type", "audit-report"], bloatedReport).status, 1);
 });
 
 check("triage-graph.mjs: waves, batching, cycles, unified roadmap ordering, and schema check", () => {
@@ -541,8 +553,47 @@ check("isolate-repo.mjs: clean clone, push-disable, verify-clean, tamper fail, d
     assert.equal(vc1.status, 0, vc1.stdout);
     assert.equal(JSON.parse(vc1.stdout).clean, true);
 
+    // Test run-log: 200-line noisy output stays in os.tmpdir(), returns <= 15-line excerpt
+    const rl = runNode(ISOLATE_SCRIPT, [
+      "run-log",
+      "--run",
+      runId,
+      "--slot",
+      "cand-1",
+      "--label",
+      "noisy",
+      "--tail",
+      "12",
+      "--",
+      process.execPath,
+      "-e",
+      "for (let i = 1; i <= 200; i++) console.log('line ' + i);",
+    ]);
+    assert.equal(rl.status, 0, rl.stderr);
+    const rlJson = JSON.parse(rl.stdout);
+    assert.equal(rlJson.ok, true);
+    assert.equal(rlJson.total_lines, 200);
+    assert.equal(rlJson.truncated, true);
+    assert.ok(rlJson.excerpt.split(/\r?\n/).length <= 12);
+    assert.ok(fs.existsSync(rlJson.log_path));
+    assert.ok(rlJson.log_path.startsWith(os.tmpdir()));
+
+    // Test check-drift: passes when clean matching HEAD, fails after dirtying prod
+    const headHash = git(repoDir, "rev-parse", "HEAD").stdout.trim();
+    const cpObj = JSON.stringify({
+      repo_path: repoDir,
+      repo_commit_hash: headHash,
+      repo_dirty: false,
+    });
+    const cdOk = runNode(ISOLATE_SCRIPT, ["check-drift", "--repo", repoDir, "--checkpoint", "-"], cpObj);
+    assert.equal(cdOk.status, 0, cdOk.stderr);
+    assert.equal(JSON.parse(cdOk.stdout).drifted, false);
+
     // Now test dirty fallback copy
     fs.writeFileSync(path.join(repoDir, "dirty.txt"), "uncommitted\n");
+    const cdDrift = runNode(ISOLATE_SCRIPT, ["check-drift", "--repo", repoDir, "--checkpoint", "-"], cpObj);
+    assert.equal(cdDrift.status, 1);
+    assert.equal(JSON.parse(cdDrift.stdout).drifted, true);
     const dirtyRunId = `${runId}-dirty`;
     const c2 = runNode(ISOLATE_SCRIPT, ["create", "--repo", repoDir, "--run", dirtyRunId, "--slot", "dirty-1"]);
     assert.equal(c2.status, 0, c2.stderr);
@@ -583,6 +634,10 @@ check("cli.mjs: dry-run, symlink/copy install, doctor, update, and uninstall in 
 
     const instCopy = runNode(CLI_SCRIPT, ["install", "--target", "agents", "--mode", "copy", "--home", fakeHome]);
     assert.equal(instCopy.status, 0, instCopy.stderr);
+    assert.ok(
+      fs.existsSync(path.join(fakeHome, ".agents/skills/repokit/references/report-templates.md")),
+      "copy mode must include references/"
+    );
 
     const docCopy = runNode(CLI_SCRIPT, ["doctor", "--target", "agents", "--home", fakeHome]);
     assert.equal(docCopy.status, 0, docCopy.stdout + docCopy.stderr);
@@ -643,7 +698,7 @@ check("Deterministic lexical/intent router matches every routing case accurately
       parseFrontmatter(path.join(REPO_ROOT, "skills", c, "SKILL.md")).fm.toLowerCase(),
     ])
   );
-  const negativeTaskRe = /\b(typo|rename|explain|format|git status|5-line helper)\b/i;
+  const negativeTaskRe = /\b(typo|rename|explain|format|git status|5-line helper|docstring|bump|regex)\b/i;
 
   for (const tc of rc.cases) {
     if (tc.expected_command === null) {
@@ -676,17 +731,58 @@ check("Deterministic lexical/intent router matches every routing case accurately
 });
 
 // =========================================================================
-// LAYER 4: Dogfooded AI-Skill Self-Audit (Section 10)
+// LAYER 4: Context-Rot, ASD-STE100 & AI-Skill Self-Audit (Section 10)
 // =========================================================================
-console.log("\n[Layer 4] Dogfooded AI-Skill Self-Audit (Section 10)");
+console.log("\n[Layer 4] Context-Rot, ASD-STE100 & AI-Skill Self-Audit (Section 10)");
 
-check("Context-budget check: SKILL.md <= 110 lines and all 7 wrappers <= 30 lines", () => {
+check("Context-budget check: SKILL.md <= 90, wrappers <= 25, every command <= 160 lines", () => {
   const rootLines = fs.readFileSync(path.join(REPO_ROOT, "SKILL.md"), "utf8").split(/\r?\n/).length;
-  assert.ok(rootLines <= 110, `SKILL.md has ${rootLines} lines (max 110)`);
+  assert.ok(rootLines <= 90, `SKILL.md has ${rootLines} lines (max 90)`);
   for (const dir of fs.readdirSync(path.join(REPO_ROOT, "skills"))) {
     const p = path.join(REPO_ROOT, "skills", dir, "SKILL.md");
     const n = fs.readFileSync(p, "utf8").split(/\r?\n/).length;
-    assert.ok(n <= 30, `${p} has ${n} lines (max 30)`);
+    assert.ok(n <= 25, `${p} has ${n} lines (max 25)`);
+  }
+  for (const cmdFile of fs.readdirSync(path.join(REPO_ROOT, "commands"))) {
+    const p = path.join(REPO_ROOT, "commands", cmdFile);
+    const n = fs.readFileSync(p, "utf8").split(/\r?\n/).length;
+    assert.ok(n <= 160, `${p} has ${n} lines (max 160)`);
+  }
+});
+
+check("ASD-STE100 lint: zero contractions, zero banned fluff words, prose sentences <= 35 words", () => {
+  const mdFiles = [
+    "SKILL.md",
+    ...fs.readdirSync(path.join(REPO_ROOT, "commands")).map((f) => path.join("commands", f)),
+    ...fs.readdirSync(path.join(REPO_ROOT, "references")).map((f) => path.join("references", f)),
+    ...fs
+      .readdirSync(path.join(REPO_ROOT, "skills"))
+      .map((d) => path.join("skills", d, "SKILL.md")),
+  ];
+  const contractionRe = /\b(?:don't|can't|doesn't|isn't|won't|aren't|wasn't|weren't|shouldn't|couldn't|wouldn't|haven't|hasn't|hadn't|it's|that's|there's|you're|we're|they're)\b/i;
+  const bannedRe = /\b(?:ruthlessly|seamless|seamlessly|bulletproof|utilize|utilizes|utilized|leverage|leveraging|commence|terminate|effortless|supercharge)\b/i;
+
+  for (const rel of mdFiles) {
+    let text = fs.readFileSync(path.join(REPO_ROOT, rel), "utf8");
+    // Strip YAML frontmatter and fenced code blocks
+    text = text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
+    text = text.replace(/```[\s\S]*?```/g, "");
+    const proseOnly = text.replace(/`[^`]+`/g, "");
+    assert.equal(contractionRe.test(proseOnly), false, `${rel}: contraction found in prose`);
+    assert.equal(bannedRe.test(proseOnly), false, `${rel}: banned non-STE100 word found`);
+
+    for (const rawLine of proseOnly.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith("#") || line.startsWith("|")) continue;
+      const cleaned = line.replace(/^\s*(?:[-*]|\d+\.)\s+/, "");
+      for (const sent of cleaned.split(/[.!?]+\s+/)) {
+        const words = sent.trim().split(/\s+/).filter(Boolean);
+        assert.ok(
+          words.length <= 35,
+          `${rel}: sentence exceeds 35 words (${words.length}w): "${sent.slice(0, 70)}..."`
+        );
+      }
+    }
   }
 });
 
@@ -694,6 +790,7 @@ check("Zero host-specific tool leakage, stale references, or disk-save conflicts
   const files = [
     "SKILL.md",
     ...fs.readdirSync(path.join(REPO_ROOT, "commands")).map((f) => path.join("commands", f)),
+    ...fs.readdirSync(path.join(REPO_ROOT, "references")).map((f) => path.join("references", f)),
     ...fs
       .readdirSync(path.join(REPO_ROOT, "skills"))
       .map((d) => path.join("skills", d, "SKILL.md")),
