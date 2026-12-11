@@ -3,13 +3,15 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
+import { flagValue, isMain } from "./cli-utils.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 const TARGET_DIRS = {
   agents: ".agents/skills",
   claude: ".claude/skills",
+  codex: ".codex/skills",
   gemini: ".gemini/skills",
   github: ".github/skills",
 };
@@ -47,8 +49,8 @@ function resolveTargets(targetArg, homeDir) {
   const t = targetArg || "agents";
   const keys = t === "all" ? Object.keys(TARGET_DIRS) : [t];
   return keys.map((k) => {
-    if (!(k in TARGET_DIRS)) {
-      throw new Error(`Unknown target "${k}". Expected agents, claude, gemini, github, or all.`);
+    if (!Object.hasOwn(TARGET_DIRS, k)) {
+      throw new Error(`Unknown target "${k}". Expected agents, claude, codex, gemini, github, or all.`);
     }
     return { key: k, root: path.join(homeDir, TARGET_DIRS[k]) };
   });
@@ -98,7 +100,8 @@ function renderWrapperStub(entry) {
     "",
     `# /${entry.name}`,
     "",
-    `Read [the complete command](../repokit/${cmdFile}) and [RepoKit invariants](../repokit/SKILL.md) before starting the task. Resolve all relative paths from the \`../repokit/\` directory.`,
+    `Read [the command](../repokit/${cmdFile}) and [the RepoKit rules](../repokit/SKILL.md).`,
+    "Resolve relative paths from the `../repokit/` directory.",
     "",
   ].join("\n");
 }
@@ -129,7 +132,10 @@ export function runInstall({ target = "agents", mode = "symlink", dryRun = false
           if (!fs.existsSync(sp)) continue;
           const st = fs.lstatSync(sp);
           if (st.isDirectory()) copyTree(sp, dp);
-          else fs.copyFileSync(sp, dp);
+          else {
+            fs.copyFileSync(sp, dp);
+            fs.chmodSync(dp, st.mode & 0o777);
+          }
         }
       }
     }
@@ -226,13 +232,28 @@ export function runDoctor({ target = "agents", home = os.homedir() }) {
     "references/deep-fix.md",
     "references/deep-improve.md",
     "references/deep-pr.md",
+    "references/deep-sec.md",
+    "references/deep-bench.md",
   ];
   for (const rf of refFiles) {
-    if (!fs.existsSync(path.join(REPO_ROOT, rf))) {
+    const reference = path.join(REPO_ROOT, rf);
+    if (!fs.existsSync(reference) || !fs.statSync(reference).isFile()) {
       errors.push(`Missing reference file: ${rf}`);
     }
   }
   checks.push(`local manifest entries (${manifest.entries.length}) + schemas (3) + references (${refFiles.length})`);
+
+  for (const script of ["scripts/scan-hotspots.mjs", "scripts/export-sarif.mjs"]) {
+    try {
+      const scriptPath = path.join(REPO_ROOT, script);
+      fs.accessSync(scriptPath, fs.constants.X_OK);
+      if (!fs.readFileSync(scriptPath, "utf8").startsWith("#!/usr/bin/env node\n")) {
+        errors.push(`Missing Node.js shebang in ${script}`);
+      }
+    } catch (err) {
+      errors.push(`Cannot execute ${script}: ${err.message}`);
+    }
+  }
 
   // 3. Target installation checks
   const targets = resolveTargets(target, home);
@@ -259,9 +280,14 @@ export function runDoctor({ target = "agents", home = os.homedir() }) {
           errors.push(`Missing wrapper skill at ${wSkill}`);
         } else {
           const content = fs.readFileSync(wSkill, "utf8");
-          const linkM = content.match(/\(\.\.\/repokit\/([^)]+)\)/);
-          if (!linkM || !fs.existsSync(path.join(mainDst, linkM[1]))) {
-            errors.push(`Wrapper ${wSkill} has broken link to repokit command`);
+          const links = [...content.matchAll(/\(\.\.\/repokit\/([^)]+)\)/g)];
+          if (links.length === 0) errors.push(`Wrapper ${wSkill} has no links to repokit`);
+          for (const [, target] of links) {
+            const targetPath = path.resolve(mainDst, target);
+            if (!targetPath.startsWith(mainDst + path.sep) ||
+                !fs.existsSync(targetPath) || !fs.statSync(targetPath).isFile()) {
+              errors.push(`Wrapper ${wSkill} has broken link to repokit file: ${target}`);
+            }
           }
         }
       }
@@ -277,9 +303,10 @@ function parseArgs(argv) {
   const opts = { subcmd, target: "agents", mode: "symlink", dryRun: false, json: false, home: os.homedir() };
   for (let i = 0; i < rest.length; i += 1) {
     const a = rest[i];
-    if (a === "--target") opts.target = rest[++i];
-    else if (a === "--mode") opts.mode = rest[++i];
-    else if (a === "--home") opts.home = path.resolve(rest[++i]);
+    if (a === "--target" || a === "--mode" || a === "--home") {
+      const value = flagValue(rest, i++);
+      opts[a.slice(2)] = a === "--home" ? path.resolve(value) : value;
+    }
     else if (a === "--dry-run") opts.dryRun = true;
     else if (a === "--json") opts.json = true;
     else if (a === "--help" || a === "-h") opts.help = true;
@@ -292,7 +319,7 @@ function usage() {
   return [
     "Usage: cli.mjs <install|update|uninstall|doctor> [options]",
     "Options:",
-    "  --target <agents|claude|gemini|github|all>   (default: agents)",
+    "  --target <agents|claude|codex|gemini|github|all>   (default: agents)",
     "  --mode <symlink|copy>                        (default: symlink)",
     "  --home <dir>                                 (default: os.homedir())",
     "  --dry-run                                    Preview actions without writing",
@@ -345,6 +372,6 @@ function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMain(import.meta.url)) {
   main();
 }

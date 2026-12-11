@@ -11,6 +11,7 @@ argument-hint: "[repository-path] [issue-registry] [bug-solution-report] [base-r
 - **Repository Path:** Target repository path with applied fixes (default: current workspace root).
 - **Issue Registry:** `issue-registry.json` or `pr-issue-registry.json` from conversation or a user-saved path (required unless `bug-solution-report.md` lists IDs and repro commands).
 - **Bug Solution Report (Optional):** `bug-solution-report.md` or `apply-report.md` for baseline benchmarks and sibling sites.
+- **Prior registry (optional)** Use `--baseline` with the registry from before the fix.
 - **Base Ref (Optional):** Base ref before fixes (default: `HEAD~1`, or inferred from `apply-report.md`).
 
 NOTE: Pause to ask only if neither an issue registry nor a bug report with repro commands was supplied.
@@ -41,7 +42,21 @@ CAUTION: DO NOT EXPOSE CREDENTIALS, CHANGE REMOTE REPOSITORIES, OR DAMAGE USER D
 5. **Gate 5 — Differential Security & Contract Audit:** Check changed paths for weakened input checks, API/schema breaks, or secret leaks in logs.
 6. **Gate 6 — Skeptical Review & Registry Transition:** Challenge every passing claim. Set each verified issue `status` to `VERIFIED_FIXED`, `PARTIAL`, `REOPENED`, or `BLOCKED`, add `verification_evidence`, and set `source_command: "repokit-verify"`.
 
-## 4. Required Outputs and Completion Gate
+## 4. Check Reproduction and Registry Status
+
+Review the reproduction commands before execution. Use only commands that you trust to run in a disposable working copy.
+Use the same checks that failed before the fix.
+
+```bash
+node scripts/isolate-repo.mjs verify-repro --repo "$repo" --issues "$prior" --run "$run" --tail 10
+node scripts/triage-graph.mjs --issues "$current" --baseline "$prior" --format markdown
+```
+
+A nonzero exit records a reproduction. Confirm that the failure matches the original symptom. Exit zero leaves the original reproduction unverified.
+Set `VERIFIED_FIXED` only after all required checks pass. Use the registry diff to summarize changes. Use `--format json` for counts and issue IDs.
+Use `--run` to keep the slot and logs until cleanup. Omit `--run` to remove them after the gate records the results.
+
+## 5. Required Outputs and Completion Gate
 
 Deliver ONLY these 2 concise outputs in the conversation (never save to disk automatically):
 1. **`verification-report.md`** — Compact 6-gate summary formatted via `report-templates.md` (`<= 10`-line excerpts).

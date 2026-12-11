@@ -19,6 +19,8 @@
     "skill:doctor": "node scripts/cli.mjs doctor",
     "validate": "node scripts/validate-outputs.mjs",
     "triage": "node scripts/triage-graph.mjs",
+    "scan": "node scripts/scan-hotspots.mjs",
+    "sarif": "node scripts/export-sarif.mjs",
     "isolate": "node scripts/isolate-repo.mjs",
     "test": "node evaluations/run-evals.mjs"
   }

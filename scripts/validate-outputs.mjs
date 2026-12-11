@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { flagValue, isMain, sectionEnds, stripFencedCodeBlocks } from "./cli-utils.mjs";
 
 const VALID_TYPES = [
   "issue-registry",
@@ -11,6 +11,9 @@ const VALID_TYPES = [
   "bug-report",
   "improve-report",
   "pr-report",
+  "sec-report",
+  "bench-report",
+  "bisect-report",
 ];
 
 const PLACEHOLDER_RE = /^(?:tbd|todo|n\/a|none|placeholder|\[insert[^\]]*\]|\.\.\.|-+)$/i;
@@ -64,128 +67,31 @@ export function validateIssueRegistry(data) {
     return { ok: false, errors: ["issue-registry must be a JSON array."], warnings, stats: {} };
   }
 
-  const allowedSeverity = new Set(["P0", "P1", "P2", "P3", "P4"]);
-  const allowedStatus = new Set([
-    "CONFIRMED",
-    "INTERMITTENT",
-    "SUSPECTED",
-    "DISPROVED",
-    "BLOCKED",
-    "DUPLICATE",
-    "VERIFIED_FIXED",
-    "PARTIAL",
-    "REOPENED",
-  ]);
-  const allowedKeys = new Set([
-    "id",
-    "title",
-    "severity",
-    "status",
-    "affected_files",
-    "root_cause",
-    "blocking_ids",
-    "reproduction_command",
-    "confidence",
-    "discovery_iteration",
-    "related_ids",
-    "verification_evidence",
-    "source_command",
-  ]);
-  const requiredKeys = [
-    "id",
-    "title",
-    "severity",
-    "status",
-    "affected_files",
-    "root_cause",
-    "blocking_ids",
-    "reproduction_command",
-  ];
-
+  validateSchema(data, outputSchemas["issue-registry"], "issue-registry", errors);
   const seenIds = new Set();
   const nodesMap = new Map();
 
-  data.forEach((item, idx) => {
-    const prefix = `item[${idx}]`;
-    if (!item || typeof item !== "object" || Array.isArray(item)) {
-      errors.push(`${prefix}: must be a JSON object.`);
-      return;
-    }
-    for (const k of Object.keys(item)) {
-      if (!allowedKeys.has(k)) {
-        errors.push(`${prefix}: unexpected property "${k}".`);
-      }
-    }
-    for (const req of requiredKeys) {
-      if (!(req in item)) {
-        errors.push(`${prefix}: missing required property "${req}".`);
-      }
-    }
-    if (typeof item.id !== "string" || !/^ISSUE-[A-Za-z0-9_-]+$/.test(item.id)) {
-      errors.push(`${prefix}.id: must match ^ISSUE-[A-Za-z0-9_-]+$.`);
-    } else if (seenIds.has(item.id)) {
-      errors.push(`${prefix}.id: duplicate issue ID "${item.id}".`);
-    } else {
+  data.forEach((item, index) => {
+    const label = typeof item?.id === "string" ? item.id : `item[${index}]`;
+    if (typeof item?.id === "string") {
+      if (seenIds.has(item.id)) errors.push(`${label}.id: duplicate issue ID "${item.id}".`);
       seenIds.add(item.id);
+      if (Array.isArray(item.blocking_ids)) {
+        const deps = item.blocking_ids.filter((id) => typeof id === "string");
+        if (deps.includes(item.id)) errors.push(`${label}.blocking_ids: issue cannot block itself.`);
+        nodesMap.set(item.id, deps);
+      }
     }
 
-    const label = typeof item.id === "string" ? item.id : prefix;
-    if (typeof item.title !== "string" || item.title.trim().length === 0) {
-      errors.push(`${label}.title: must be a non-empty string.`);
+    for (const key of ["title", "root_cause", "confidence", "verification_evidence", "reproduction_command"]) {
+      rejectWhitespace(item?.[key], `${label}.${key}`, errors);
     }
-    if (!allowedSeverity.has(item.severity)) {
-      errors.push(`${label}.severity: invalid severity "${item.severity}".`);
+    if (Array.isArray(item?.affected_files)) {
+      item.affected_files.forEach((file, i) => rejectWhitespace(file, `${label}.affected_files[${i}]`, errors));
     }
-    if (!allowedStatus.has(item.status)) {
-      errors.push(`${label}.status: invalid status "${item.status}".`);
-    }
-    if (
-      !Array.isArray(item.affected_files) ||
-      item.affected_files.length === 0 ||
-      item.affected_files.some((f) => typeof f !== "string" || f.trim().length === 0)
-    ) {
-      errors.push(`${label}.affected_files: must be a non-empty array of non-empty strings.`);
-    }
-    if (typeof item.root_cause !== "string" || item.root_cause.trim().length === 0) {
-      errors.push(`${label}.root_cause: must be a non-empty string.`);
-    }
-    if (!Array.isArray(item.blocking_ids)) {
-      errors.push(`${label}.blocking_ids: must be an array.`);
-    } else {
-      for (const bid of item.blocking_ids) {
-        if (typeof bid !== "string" || !/^ISSUE-[A-Za-z0-9_-]+$/.test(bid)) {
-          errors.push(`${label}.blocking_ids: invalid ID "${bid}".`);
-        } else if (bid === item.id) {
-          errors.push(`${label}.blocking_ids: issue cannot block itself.`);
-        }
-      }
-    }
-    if (typeof item.reproduction_command !== "string") {
-      errors.push(`${label}.reproduction_command: must be a string.`);
-    } else if (
-      (item.status === "CONFIRMED" || item.status === "REOPENED") &&
-      isPlaceholder(item.reproduction_command)
-    ) {
-      errors.push(
-        `${label}: status ${item.status} requires a non-empty, non-placeholder reproduction_command.`
-      );
-    }
-    if (
-      item.discovery_iteration !== undefined &&
-      (!Number.isInteger(item.discovery_iteration) ||
-        item.discovery_iteration < 0 ||
-        item.discovery_iteration > 12)
-    ) {
-      errors.push(`${label}.discovery_iteration: must be an integer between 0 and 12.`);
-    }
-    if (
-      item.source_command !== undefined &&
-      !["repokit-analyze", "repokit-pr", "repokit-verify"].includes(item.source_command)
-    ) {
-      errors.push(`${label}.source_command: invalid value "${item.source_command}".`);
-    }
-    if (typeof item.id === "string" && Array.isArray(item.blocking_ids)) {
-      nodesMap.set(item.id, item.blocking_ids);
+    if (["CONFIRMED", "REOPENED"].includes(item?.status) &&
+        typeof item.reproduction_command === "string" && isPlaceholder(item.reproduction_command)) {
+      errors.push(`${label}: status ${item.status} requires a non-empty, non-placeholder reproduction_command.`);
     }
   });
 
@@ -213,188 +119,165 @@ export function validateIssueRegistry(data) {
   };
 }
 
+// The bundled output schemas use this subset of JSON Schema.
+const outputSchemas = Object.fromEntries(["checkpoint", "triage-queue", "issue-registry"].map((type) => [
+  type,
+  JSON.parse(fs.readFileSync(new URL(`../schemas/${type}.schema.json`, import.meta.url), "utf8")),
+]));
+
+const patternCache = new Map();
+
+const schemaTypeChecks = {
+  array: Array.isArray,
+  boolean: (value) => typeof value === "boolean",
+  integer: Number.isInteger,
+  object: (value) => value !== null && typeof value === "object" && !Array.isArray(value),
+  string: (value) => typeof value === "string",
+};
+
+function validateSchema(value, schema, location, errors) {
+  if (!schemaTypeChecks[schema.type](value)) {
+    errors.push(`${location}: must be of type ${schema.type}.`);
+    return;
+  }
+  if (schema.const !== undefined && value !== schema.const) {
+    errors.push(`${location}: expected ${JSON.stringify(schema.const)}.`);
+  }
+  if (schema.enum && !schema.enum.includes(value)) {
+    errors.push(`${location}: unsupported value ${JSON.stringify(value)}.`);
+  }
+  if (schema.type === "integer" && (value < (schema.minimum ?? -Infinity) || value > (schema.maximum ?? Infinity))) {
+    errors.push(`${location}: must be between ${schema.minimum ?? "-Infinity"} and ${schema.maximum ?? "Infinity"}.`);
+  }
+  if (schema.type === "string" && schema.minLength && [...value].length < schema.minLength) {
+    errors.push(`${location}: must contain at least ${schema.minLength} character(s).`);
+  }
+  if (schema.type === "string" && schema.pattern) {
+    if (!patternCache.has(schema.pattern)) patternCache.set(schema.pattern, new RegExp(schema.pattern));
+    if (!patternCache.get(schema.pattern).test(value)) {
+      errors.push(`${location}: must match ${schema.pattern}.`);
+    }
+  }
+  if (schema.type === "object") {
+    for (const key of schema.required || []) {
+      if (!Object.hasOwn(value, key)) errors.push(`${location}: missing required property "${key}".`);
+    }
+    for (const key of Object.keys(value)) {
+      if (schema.properties && Object.hasOwn(schema.properties, key)) {
+        validateSchema(value[key], schema.properties[key], `${location}.${key}`, errors);
+      } else if (schema.additionalProperties === false) {
+        errors.push(`${location}: unexpected property "${key}".`);
+      }
+    }
+  }
+  if (schema.type === "array") {
+    if (schema.minItems && value.length < schema.minItems) {
+      errors.push(`${location}: must contain at least ${schema.minItems} item(s).`);
+    }
+    if (schema.items) {
+      value.forEach((item, index) => validateSchema(item, schema.items, `${location}[${index}]`, errors));
+    }
+  }
+}
+
+function rejectWhitespace(value, location, errors) {
+  if (typeof value === "string" && value.length > 0 && !value.trim()) {
+    errors.push(`${location}: must be a non-empty string.`);
+  }
+}
+
 export function validateTriageQueue(data) {
   const errors = [];
-  const warnings = [];
-  if (!data || typeof data !== "object" || Array.isArray(data)) {
-    return { ok: false, errors: ["triage-queue must be a JSON object."], warnings, stats: {} };
-  }
-  for (const req of ["generated_at", "summary", "cycles", "waves", "excluded"]) {
-    if (!(req in data)) errors.push(`triage-queue: missing required property "${req}".`);
-  }
-  if (typeof data.generated_at !== "string" || !data.generated_at.trim()) {
-    errors.push("triage-queue.generated_at: must be a non-empty string.");
-  }
-  if (!data.summary || typeof data.summary !== "object" || Array.isArray(data.summary)) {
-    errors.push("triage-queue.summary: must be an object.");
-  } else {
-    for (const k of [
-      "total_issues",
-      "actionable_issues",
-      "blocked_issues",
-      "proposal_count",
-      "wave_count",
-      "cycles_detected",
-    ]) {
-      if (!Number.isInteger(data.summary[k]) || data.summary[k] < 0) {
-        errors.push(`triage-queue.summary.${k}: must be a non-negative integer.`);
+  validateSchema(data, outputSchemas["triage-queue"], "triage-queue", errors);
+  const { generated_at, summary, cycles, waves } = data ?? {};
+  rejectWhitespace(generated_at, "triage-queue.generated_at", errors);
+
+  if (Array.isArray(waves)) {
+    waves.forEach((wave, index) => {
+      const location = `triage-queue.waves[${index}]`;
+      if (Number.isInteger(wave?.wave) && wave.wave !== index + 1) {
+        errors.push(`${location}.wave: expected ${index + 1}, got ${wave.wave}.`);
       }
-    }
-  }
-  if (!Array.isArray(data.cycles)) {
-    errors.push("triage-queue.cycles: must be an array.");
-  }
-  if (!Array.isArray(data.waves)) {
-    errors.push("triage-queue.waves: must be an array.");
-  } else {
-    data.waves.forEach((w, idx) => {
-      if (!w || typeof w !== "object") {
-        errors.push(`waves[${idx}]: must be an object.`);
-        return;
+      if (Array.isArray(wave?.batches)) {
+        wave.batches.forEach((batch, batchIndex) => {
+          rejectWhitespace(batch?.command_invocation, `${location}.batches[${batchIndex}].command_invocation`, errors);
+        });
       }
-      if (w.wave !== idx + 1) {
-        errors.push(`waves[${idx}].wave: expected ${idx + 1}, got ${w.wave}.`);
-      }
-      if (typeof w.parallel_safe !== "boolean") {
-        errors.push(`waves[${idx}].parallel_safe: must be boolean.`);
-      }
-      if (!Array.isArray(w.batches) || w.batches.length === 0) {
-        errors.push(`waves[${idx}].batches: must be a non-empty array.`);
-        return;
-      }
-      w.batches.forEach((b, bIdx) => {
-        const bp = `waves[${idx}].batches[${bIdx}]`;
-        for (const req of [
-          "batch_id",
-          "kind",
-          "item_ids",
-          "shared_files",
-          "max_severity",
-          "direct_unblocks",
-          "transitive_unblocks",
-          "rationale",
-          "command_invocation",
-        ]) {
-          if (!(req in b)) errors.push(`${bp}: missing "${req}".`);
-        }
-        if (!["bug", "improvement", "mixed"].includes(b.kind)) {
-          errors.push(`${bp}.kind: invalid "${b.kind}".`);
-        }
-        if (!Array.isArray(b.item_ids) || b.item_ids.length === 0) {
-          errors.push(`${bp}.item_ids: must be non-empty array.`);
-        }
-        if (typeof b.command_invocation !== "string" || !b.command_invocation.trim()) {
-          errors.push(`${bp}.command_invocation: must be a non-empty string.`);
-        }
-      });
     });
-    if (data.summary && Number.isInteger(data.summary.wave_count)) {
-      if (data.summary.wave_count !== data.waves.length) {
-        errors.push(
-          `triage-queue.summary.wave_count (${data.summary.wave_count}) !== waves.length (${data.waves.length}).`
-        );
-      }
+    if (Number.isInteger(summary?.wave_count) && summary.wave_count !== waves.length) {
+      errors.push(`triage-queue.summary.wave_count (${summary.wave_count}) !== waves.length (${waves.length}).`);
     }
   }
-  if (!data.excluded || typeof data.excluded !== "object" || Array.isArray(data.excluded)) {
-    errors.push("triage-queue.excluded: must be an object.");
-  } else {
-    for (const k of ["blocked", "suspected", "verified_fixed", "disproved", "duplicate"]) {
-      if (!Array.isArray(data.excluded[k])) {
-        errors.push(`triage-queue.excluded.${k}: must be an array.`);
-      }
-    }
+  if (Array.isArray(cycles) && Number.isInteger(summary?.cycles_detected) && summary.cycles_detected !== cycles.length) {
+    errors.push(`triage-queue.summary.cycles_detected (${summary.cycles_detected}) !== cycles.length (${cycles.length}).`);
+  }
+  if (Number.isInteger(summary?.actionable_issues) && Number.isInteger(summary.total_issues) &&
+      summary.actionable_issues > summary.total_issues) {
+    errors.push("triage-queue.summary.actionable_issues: cannot exceed total_issues.");
   }
   return {
     ok: errors.length === 0,
     errors,
-    warnings,
-    stats: { waves: Array.isArray(data.waves) ? data.waves.length : 0 },
+    warnings: [],
+    stats: { waves: Array.isArray(waves) ? waves.length : 0 },
   };
 }
 
+const checkpointIterationLimits = {
+  "repokit-analyze": 12,
+  "repokit-fix": 12,
+  "repokit-improve": 10,
+  "repokit-pr": 6,
+  "repokit-sec": 8,
+  "repokit-bench": 6,
+};
+
 export function validateCheckpoint(data) {
   const errors = [];
-  const warnings = [];
-  if (!data || typeof data !== "object" || Array.isArray(data)) {
-    return { ok: false, errors: ["checkpoint must be a JSON object."], warnings, stats: {} };
+  validateSchema(data, outputSchemas.checkpoint, "checkpoint", errors);
+  const { command, repo_path, completed_iterations, next_iteration, total_iterations } = data ?? {};
+  rejectWhitespace(repo_path, "checkpoint.repo_path", errors);
+  const { coverage } = data ?? {};
+  if (Number.isInteger(coverage?.scanned_files) && Number.isInteger(coverage.total_source_files) &&
+      coverage.scanned_files > coverage.total_source_files) {
+    errors.push("checkpoint.coverage.scanned_files: cannot exceed total_source_files.");
   }
-  const maxTotals = {
-    "repokit-analyze": 12,
-    "repokit-fix": 12,
-    "repokit-improve": 10,
-    "repokit-pr": 6,
-  };
-  const reqFields = [
-    "schema_version",
-    "command",
-    "repo_path",
-    "repo_commit_hash",
-    "repo_dirty",
-    "completed_iterations",
-    "next_iteration",
-    "total_iterations",
-    "baseline_metrics",
-    "tracked_items",
-    "open_hypotheses",
-    "environment_limits",
-    "created_at",
-  ];
-  for (const f of reqFields) {
-    if (!(f in data)) errors.push(`checkpoint: missing required property "${f}".`);
+  if (Array.isArray(coverage?.skipped_paths)) {
+    coverage.skipped_paths.forEach((entry, index) => {
+      for (const key of ["path", "reason"]) {
+        rejectWhitespace(entry?.[key], `checkpoint.coverage.skipped_paths[${index}].${key}`, errors);
+      }
+    });
   }
-  if (data.schema_version !== "1.0") {
-    errors.push(`checkpoint.schema_version: expected "1.0", got ${JSON.stringify(data.schema_version)}.`);
+  for (const key of ["executed_commands", "blocked_commands"]) {
+    if (Array.isArray(coverage?.[key])) {
+      coverage[key].forEach((command, index) => rejectWhitespace(command, `checkpoint.coverage.${key}[${index}]`, errors));
+    }
   }
-  if (!(data.command in maxTotals)) {
-    errors.push(`checkpoint.command: unsupported command "${data.command}".`);
-  } else if (
-    !Number.isInteger(data.total_iterations) ||
-    data.total_iterations < 1 ||
-    data.total_iterations > maxTotals[data.command]
-  ) {
+
+  if (typeof command === "string" && Object.hasOwn(checkpointIterationLimits, command) &&
+      Number.isInteger(total_iterations) && total_iterations > checkpointIterationLimits[command]) {
     errors.push(
-      `checkpoint.total_iterations: expected integer 1..${maxTotals[data.command]} for ${data.command}, got ${data.total_iterations}.`
+      `checkpoint.total_iterations: expected at most ${checkpointIterationLimits[command]} for ${command}, got ${total_iterations}.`
     );
   }
-  if (
-    data.depth !== undefined &&
-    !["default", "deep", "custom"].includes(data.depth)
-  ) {
-    errors.push(`checkpoint.depth: invalid value "${data.depth}".`);
-  }
-  if (typeof data.repo_path !== "string" || !data.repo_path.trim()) {
-    errors.push("checkpoint.repo_path: must be a non-empty string.");
-  }
-  if (typeof data.repo_dirty !== "boolean") {
-    errors.push("checkpoint.repo_dirty: must be boolean.");
-  }
-  if (!Array.isArray(data.completed_iterations) || data.completed_iterations.length === 0) {
-    errors.push("checkpoint.completed_iterations: must be a non-empty array.");
-  } else {
-    for (let i = 0; i < data.completed_iterations.length; i += 1) {
-      if (data.completed_iterations[i] !== i + 1) {
-        errors.push(
-          `checkpoint.completed_iterations: must be sequential [1..N]; mismatch at index ${i} (got ${data.completed_iterations[i]}).`
-        );
-        break;
-      }
+  if (Array.isArray(completed_iterations) && completed_iterations.length > 0) {
+    const mismatch = completed_iterations.findIndex((iteration, index) => iteration !== index + 1);
+    if (mismatch !== -1) {
+      errors.push(`checkpoint.completed_iterations: must be sequential [1..N]; mismatch at index ${mismatch}.`);
     }
-    const last = data.completed_iterations[data.completed_iterations.length - 1];
-    if (data.next_iteration !== last + 1) {
-      errors.push(`checkpoint.next_iteration: expected ${last + 1}, got ${data.next_iteration}.`);
+    if (next_iteration !== completed_iterations.length + 1) {
+      errors.push(`checkpoint.next_iteration: expected ${completed_iterations.length + 1}, got ${JSON.stringify(next_iteration)}.`);
     }
-    if (Number.isInteger(data.total_iterations) && data.next_iteration > data.total_iterations + 1) {
+    if (Number.isInteger(total_iterations) && Number.isInteger(next_iteration) && next_iteration > total_iterations + 1) {
       errors.push("checkpoint.next_iteration: exceeds total_iterations + 1.");
     }
   }
   return {
     ok: errors.length === 0,
     errors,
-    warnings,
-    stats: {
-      completed: Array.isArray(data.completed_iterations) ? data.completed_iterations.length : 0,
-    },
+    warnings: [],
+    stats: { completed: Array.isArray(completed_iterations) ? completed_iterations.length : 0 },
   };
 }
 
@@ -491,18 +374,18 @@ function validateWeightedTables(markdown, errors) {
       for (const sc of scoreCols) {
         if (!/score/i.test(sc.name) && scoreCols.length > 1) continue;
         const totCell = (totalRow[sc.idx] || "").replace(/\*\*/g, "").trim();
-        const totNumMatch = totCell.match(/^(\d+(?:\.\d+)?)$/);
+        const totNumMatch = totCell.match(/^-?\d+(?:\.\d+)?$/);
         if (!totNumMatch) continue;
         let calculated = 0;
         let allNumeric = true;
         for (const row of dimRows) {
           const wMatch = (row[weightCol] || "").match(/(\d+(?:\.\d+)?)\s*%/);
-          const sMatch = (row[sc.idx] || "").replace(/\*\*/g, "").trim().match(/^(\d+(?:\.\d+)?)$/);
+          const sMatch = (row[sc.idx] || "").replace(/\*\*/g, "").trim().match(/^-?\d+(?:\.\d+)?$/);
           if (!wMatch || !sMatch) {
             allNumeric = false;
             break;
           }
-          const scoreVal = parseFloat(sMatch[1]);
+          const scoreVal = parseFloat(sMatch[0]);
           if (scoreVal < 0 || scoreVal > 100) {
             errors.push(
               `Scoring table near line ${table.startLine}: score ${scoreVal} out of [0, 100] range.`
@@ -511,7 +394,7 @@ function validateWeightedTables(markdown, errors) {
           calculated += (scoreVal * parseFloat(wMatch[1])) / 100;
         }
         if (allNumeric) {
-          const reported = parseFloat(totNumMatch[1]);
+          const reported = parseFloat(totNumMatch[0]);
           if (Math.abs(calculated - reported) > 0.5) {
             errors.push(
               `Scoring table near line ${table.startLine} (${sc.name}): reported total ${reported} does not match calculated weighted sum ${calculated.toFixed(2)}.`
@@ -589,6 +472,9 @@ const REPORT_ITER_LIMITS = {
   "bug-report": { default: 3, deep: 12, max: 12 },
   "improve-report": { default: 3, deep: 10, max: 10 },
   "pr-report": { default: 2, deep: 6, max: 6 },
+  "sec-report": { default: 3, deep: 8, max: 8 },
+  "bench-report": { default: 2, deep: 6, max: 6 },
+  "bisect-report": { default: 0, deep: 0, max: 0 },
 };
 
 export function validateMarkdownReport(type, markdown, options = {}) {
@@ -621,7 +507,15 @@ export function validateMarkdownReport(type, markdown, options = {}) {
     };
   }
 
-  validateIterationsLedger(markdown, expectedIters, errors);
+  markdown = stripFencedCodeBlocks(markdown, (start, end) => {
+    const length = end - start - 1;
+    if (!options.allowLongLogs && length > 60) {
+      errors.push(
+        `Concise-report violation near line ${start + 1}: fenced block has ${length} lines (max 60). Keep full logs in sandbox and include only a <= 10-line excerpt.`
+      );
+    }
+  });
+  if (expectedIters > 0) validateIterationsLedger(markdown, expectedIters, errors);
 
   if (type === "audit-report" || type === "bug-report" || type === "improve-report") {
     const hasTable = validateWeightedTables(markdown, errors);
@@ -637,14 +531,7 @@ export function validateMarkdownReport(type, markdown, options = {}) {
     while ((m = candRe.exec(markdown)) !== null) {
       cands.push({ id: m[1], start: m.index, end: markdown.length });
     }
-    for (let i = 0; i < cands.length; i += 1) {
-      const nextTop = markdown.slice(cands[i].start + 1).search(/\n##\s+/);
-      const nextCand = i + 1 < cands.length ? cands[i + 1].start : markdown.length;
-      cands[i].end = Math.min(
-        nextCand,
-        nextTop === -1 ? markdown.length : cands[i].start + 1 + nextTop
-      );
-    }
+    sectionEnds(markdown, cands).forEach((end, index) => { cands[index].end = end; });
     if (cands.length === 0) {
       errors.push("bug-report: no ### CANDIDATE-[ID] sections found.");
     } else {
@@ -677,27 +564,35 @@ export function validateMarkdownReport(type, markdown, options = {}) {
     while ((m = propRe.exec(markdown)) !== null) {
       props.push({ id: m[1], start: m.index, end: markdown.length });
     }
-    for (let i = 0; i < props.length; i += 1) {
-      const nextTop = markdown.slice(props[i].start + 1).search(/\n##\s+/);
-      const nextProp = i + 1 < props.length ? props[i + 1].start : markdown.length;
-      props[i].end = Math.min(
-        nextProp,
-        nextTop === -1 ? markdown.length : props[i].start + 1 + nextTop
-      );
-    }
+    sectionEnds(markdown, props).forEach((end, index) => { props[index].end = end; });
     for (const p of props) {
       const sec = markdown.slice(p.start, p.end);
       const st = sec.match(/^\s*-\s*Status:\s*(.+)$/im);
       if (st && /\bAPPROVED\b/i.test(st[1])) {
-        const scoreMatch = sec.match(
-          /Weighted score breakdown:[^\n]*?(?:total|overall|=)\s*(\d+(?:\.\d+)?)/i
-        );
-        if (scoreMatch && parseFloat(scoreMatch[1]) < 70) {
+        const breakdown = sec.match(/Weighted score breakdown:[ \t]*(.*)$/im)?.[1];
+        const scoreMatch = breakdown?.match(/\b(?:total|overall)\b[ \t:`=*]*(-?\d+(?:\.\d+)?)\b/i)
+          ?? breakdown?.match(/^[ \t`=*]*(-?\d+(?:\.\d+)?)[ \t`*%]*(?:\/\s*100)?$/);
+        if (!scoreMatch) {
+          errors.push(`improve-report: APPROVED proposal ${p.id} is missing a numeric Weighted score breakdown total.`);
+        } else if (parseFloat(scoreMatch[1]) < 70) {
           errors.push(
             `improve-report: APPROVED proposal ${p.id} has score ${scoreMatch[1]} < 70 minimum.`
           );
         }
       }
+    }
+  }
+
+  if (type === "bench-report" &&
+      !/^[ \t]*(?:[-*] )?(?:\*\*)?(?:Regression )?Verdict:(?:\*\*)?[ \t]+`?(?:PASS|WARN_REGRESSION|FAIL_REGRESSION)`?[ \t]*$/im.test(markdown)) {
+    errors.push("bench-report: missing regression verdict (PASS, WARN_REGRESSION, or FAIL_REGRESSION).");
+  }
+  if (type === "bisect-report") {
+    if (!/^[ \t]*(?:[-*] )?(?:\*\*)?Culprit commit(?: hash)?:(?:\*\*)?[ \t]+`?[a-f0-9]{7,40}`?[ \t]*$/im.test(markdown)) {
+      errors.push("bisect-report: missing culprit commit hash (7 to 40 hexadecimal characters).");
+    }
+    if (!/^[ \t]*(?:[-*] )?(?:\*\*)?Reproduction verdict:(?:\*\*)?[ \t]+`?(?:REPRODUCED|NOT_REPRODUCED|BLOCKED)`?[ \t]*$/im.test(markdown)) {
+      errors.push("bisect-report: missing reproduction verdict (REPRODUCED, NOT_REPRODUCED, or BLOCKED).");
     }
   }
 
@@ -707,29 +602,6 @@ export function validateMarkdownReport(type, markdown, options = {}) {
     }
   }
 
-  if (!options.allowLongLogs) {
-    const mdLines = markdown.split(/\r?\n/);
-    let inFence = false;
-    let fenceStart = 0;
-    let fenceChar = "";
-    for (let idx = 0; idx < mdLines.length; idx += 1) {
-      const line = mdLines[idx];
-      const fenceM = line.match(/^\s*(`{3,}|~{3,})/);
-      if (!inFence && fenceM) {
-        inFence = true;
-        fenceStart = idx + 1;
-        fenceChar = fenceM[1][0];
-      } else if (inFence && fenceM && fenceM[1][0] === fenceChar) {
-        const blockLen = idx + 1 - fenceStart - 1;
-        if (blockLen > 60) {
-          errors.push(
-            `Concise-report violation near line ${fenceStart}: fenced block has ${blockLen} lines (max 60). Keep full logs in sandbox and include only a <= 10-line excerpt.`
-          );
-        }
-        inFence = false;
-      }
-    }
-  }
 
   return {
     ok: errors.length === 0,
@@ -762,13 +634,13 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === "--type") {
-      opts.type = argv[++i];
+      opts.type = flagValue(argv, i++);
     } else if (a === "--input") {
-      opts.input = argv[++i];
+      opts.input = flagValue(argv, i++);
     } else if (a === "--depth") {
-      opts.depth = argv[++i];
+      opts.depth = flagValue(argv, i++);
     } else if (a === "--iterations") {
-      const rawN = argv[++i];
+      const rawN = flagValue(argv, i++);
       if (!/^\d+$/.test(String(rawN))) {
         throw new Error(`--iterations must be a positive integer, got ${JSON.stringify(rawN)}`);
       }
@@ -819,6 +691,6 @@ function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMain(import.meta.url)) {
   main();
 }

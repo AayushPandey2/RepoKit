@@ -1,14 +1,9 @@
 ---
 name: repokit
 description: >-
-  Orchestrate evidence-based repository workflows via /repokit-analyze
-  (3-iter default / 12-iter deep audit), /repokit-fix (3-iter default / 12-iter
-  deep bug optimization), /repokit-improve (3-iter default / 10-iter deep
-  anti-bloat evaluation), /repokit-pr (2-iter default / 6-iter deep diff audit),
-  /repokit-triage (dependency wave planner), /repokit-apply (verified branch
-  application), and /repokit-verify (6-gate verification). Use only for
-  audits, root-cause optimization, triage, PR review, or verified branch
-  edits; do not use for quick edits, typo fixes, formatting, or general Q&A.
+  Select a RepoKit command for repository audits, PR review, security review,
+  benchmarks, regression localization, triage, fixes, improvements, and verification.
+  Use the apply command when the user requests a verified branch change.
 ---
 
 # RepoKit
@@ -26,12 +21,25 @@ RepoKit runs closed-loop repository auditing, triage, bug optimization, anti-blo
 | `/repokit-improve` | [commands/repokit-improve.md](commands/repokit-improve.md) | `3` / `10` iters | `improvement-roadmap.md` + `rejected-proposals.md` |
 | `/repokit-apply` | [commands/repokit-apply.md](commands/repokit-apply.md) | Guided | `apply-report.md` + `rollback-plan.md` |
 | `/repokit-verify` | [commands/repokit-verify.md](commands/repokit-verify.md) | `6` gates | `verification-report.md` + `issue-registry.json` |
+| `/repokit-sec` | [commands/repokit-sec.md](commands/repokit-sec.md) | `3` / `8` iterations | `security-audit-report.md` + `security-findings.json` |
+| `/repokit-bench` | [commands/repokit-bench.md](commands/repokit-bench.md) | `2` / `6` iterations | `benchmark-report.md` + `benchmark-results.json` |
+| `/repokit-bisect` | [commands/repokit-bisect.md](commands/repokit-bisect.md) | Git bisect | `bisect-report.md` + `issue-registry.json` |
+
+## Command Selection
+
+- Use `/repokit-pr` to review the diff for one pull request, including a security review.
+- Use `/repokit-sec` to audit security controls across a repository.
+- Use `/repokit-improve` to assess proposals. Use `/repokit-bench` to measure changes between two revisions.
+- Use `/repokit-fix` when the user gives the root cause and requests a fix. Use `/repokit-bisect` to find the first bad commit.
+- Use RepoKit for the workflows in the table. Do quick edits and general questions outside RepoKit.
 
 ## 3-Level Progressive Disclosure (Anti-Context-Rot)
 
 1. **Level 1 (`SKILL.md` / Wrapper):** Read only the router or matching wrapper first.
 2. **Level 2 (`commands/repokit-*.md`):** Read only the 1 matching command file. Never preload other commands.
-3. **Level 3 (`references/`):** Read [references/deep-analyze.md](references/deep-analyze.md) (or `deep-fix.md`, `deep-improve.md`, `deep-pr.md`) only for Deep Mode. Read [references/checkpoint-protocol.md](references/checkpoint-protocol.md) only when chunking or resuming. Read [references/report-templates.md](references/report-templates.md) only at the final reporting step.
+3. Read the linked Deep Mode reference only when the user requests Deep Mode.
+   Read [the checkpoint procedure](references/checkpoint-protocol.md) only to pause or resume.
+   Read [the report templates](references/report-templates.md) at the reporting step.
 4. **Chaining:** Run 1 command per request unless the user explicitly asks to chain stages (`analyze -> triage -> fix -> apply -> verify`).
 
 ## Depth and Execution Rules
