@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
-import { flagValue, isMain } from "./cli-utils.mjs";
+import { flagValue, isMain, sectionEnds, stripFencedCodeBlocks } from "./cli-utils.mjs";
+
+import { validateIssueRegistry } from "./validate-outputs.mjs";
 
 const ACTIONABLE_STATUSES = new Set(["CONFIRMED", "INTERMITTENT", "PARTIAL", "REOPENED"]);
 const SEV_RANK = { P0: 0, P1: 1, P2: 2, P3: 3, P4: 4, "N/A": 5 };
@@ -48,18 +50,12 @@ export function parseRoadmapProposals(rawText) {
   }
 
   const proposals = [];
-  const headingRe = /^###\s+(PROP-[A-Za-z0-9_-]+):\s*(.+)$/gm;
-  const matches = [];
-  let m;
-  while ((m = headingRe.exec(trimmed)) !== null) {
-    matches.push({ id: m[1], title: m[2].trim(), start: m.index });
-  }
+  const markdown = stripFencedCodeBlocks(trimmed);
+  const matches = [...markdown.matchAll(/^###\s+(PROP-[A-Za-z0-9_-]+):\s*(.+)$/gm)]
+    .map((match) => ({ id: match[1], title: match[2].trim(), start: match.index }));
+  const ends = sectionEnds(markdown, matches);
   for (let i = 0; i < matches.length; i += 1) {
-    const start = matches[i].start;
-    const nextTop = trimmed.slice(start + 1).search(/\n##\s+/);
-    const nextProp = i + 1 < matches.length ? matches[i + 1].start : trimmed.length;
-    const end = Math.min(nextProp, nextTop === -1 ? trimmed.length : start + 1 + nextTop);
-    const sec = trimmed.slice(start, end);
+    const sec = markdown.slice(matches[i].start, ends[i]);
 
     const statusM = sec.match(/^\s*-\s*Status:\s*(.+)$/im);
     if (!statusM || !/\bAPPROVED\b/i.test(statusM[1])) continue;
@@ -191,7 +187,7 @@ function layerComponents(components, dependents) {
   return waves;
 }
 
-function computeReachable(startId, adj) {
+function reachableIds(startId, adj) {
   const visited = new Set([startId]);
   const queue = [startId];
   for (let i = 0; i < queue.length; i += 1) {
@@ -201,7 +197,7 @@ function computeReachable(startId, adj) {
       queue.push(dependent);
     }
   }
-  return visited.size - 1;
+  return queue;
 }
 
 function makeUnionFind(items) {
@@ -290,7 +286,7 @@ export function buildTriagePlan(issues, proposals = [], repoPath = "") {
   const transitiveUnblocks = new Map();
   for (const id of actionableIds) {
     directUnblocks.set(id, (dependents.get(id) || []).length);
-    transitiveUnblocks.set(id, computeReachable(id, dependents));
+    transitiveUnblocks.set(id, reachableIds(id, dependents).length - 1);
   }
 
   const normalizedIssueFiles = new Map();
@@ -417,6 +413,7 @@ export function buildTriagePlan(issues, proposals = [], repoPath = "") {
           overlapNotes.length > 0
             ? `Approved improvement scheduled after bug wave(s) touching ${[...new Set(overlapNotes)].join(", ")}`
             : `Approved Tier-${propMap.get(gIds[0]).tier} improvement with no overlapping open bugs`;
+        const extraIds = gIds.length > 1 ? ` (plus ${gIds.slice(1).join(", ")})` : "";
         impBatches.push({
           batch_id: `BATCH-${String(batchCounter).padStart(2, "0")}`,
           kind: "improvement",
@@ -426,7 +423,7 @@ export function buildTriagePlan(issues, proposals = [], repoPath = "") {
           direct_unblocks: 0,
           transitive_unblocks: 0,
           rationale,
-          command_invocation: `/repokit-apply ${gIds[0]}${repoArg}`,
+          command_invocation: `/repokit-apply ${gIds[0]}${extraIds}${repoArg}`,
         });
       }
 
@@ -544,11 +541,82 @@ export function renderTriageMarkdown(plan, issues) {
   return lines.join("\n");
 }
 
+function issueSignature(issue) {
+  const files = issue.affected_files.map((file) => path.posix.normalize(normalizeFilePath(file)));
+  return JSON.stringify([[...new Set(files)].sort(), normalizeRootCause(issue.root_cause)]);
+}
+
+function groupBySignature(issues) {
+  const groups = new Map();
+  for (const issue of issues) {
+    const key = issueSignature(issue);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(issue);
+  }
+  return groups;
+}
+
+export function diffIssueRegistries(current, baseline) {
+  const currentIds = new Set(current.map(({ id }) => id));
+  const baselineById = new Map(baseline.map((issue) => [issue.id, issue]));
+  const currentBySignature = groupBySignature(current.filter(({ id }) => !baselineById.has(id)));
+  const baselineBySignature = groupBySignature(baseline.filter(({ id }) => !currentIds.has(id)));
+  const matched = new Set();
+  const buckets = { NEW: [], PERSISTING: [], REOPENED: [], VERIFIED_FIXED: [] };
+
+  for (const issue of current) {
+    let prior = baselineById.get(issue.id);
+    if (!prior) {
+      const key = issueSignature(issue);
+      const candidates = baselineBySignature.get(key);
+      if (currentBySignature.get(key).length === 1 && candidates?.length === 1) prior = candidates[0];
+    }
+    if (prior) matched.add(prior.id);
+
+    let bucket = prior ? "PERSISTING" : "NEW";
+    if (issue.status === "VERIFIED_FIXED") bucket = "VERIFIED_FIXED";
+    else if (issue.status === "REOPENED" ||
+        (prior?.status === "VERIFIED_FIXED" && ACTIONABLE_STATUSES.has(issue.status))) bucket = "REOPENED";
+    buckets[bucket].push({ id: issue.id, baseline_id: prior?.id ?? null });
+  }
+
+  for (const prior of baseline) {
+    if (matched.has(prior.id)) continue;
+    const bucket = prior.status === "VERIFIED_FIXED" ? "VERIFIED_FIXED" : "PERSISTING";
+    buckets[bucket].push({ id: null, baseline_id: prior.id });
+  }
+
+  const summary = Object.fromEntries(Object.entries(buckets).map(([key, issues]) => [key, issues.length]));
+  return { summary, buckets };
+}
+
+function renderRegistryDiff({ buckets }) {
+  const rows = ["| Classification | Current ID | Baseline ID |", "| --- | --- | --- |"];
+  for (const [key, issues] of Object.entries(buckets)) {
+    for (const { id, baseline_id } of issues) rows.push(`| ${key} | ${id ?? "—"} | ${baseline_id ?? "—"} |`);
+  }
+  return rows.join("\n");
+}
+
+function checkTarget(issues, target) {
+  const validation = validateIssueRegistry(issues);
+  if (!validation.ok) throw new Error(validation.errors.join("\n"));
+  const byId = new Map(issues.map((issue) => [issue.id, issue]));
+  if (!byId.has(target)) throw new Error(`Unknown target issue "${target}".`);
+  const dependencies = new Map(issues.map(({ id, blocking_ids }) => [id, blocking_ids]));
+  const openBlockers = reachableIds(target, dependencies).slice(1)
+    .filter((id) => ACTIONABLE_STATUSES.has(byId.get(id).status))
+    .sort();
+  return { ok: openBlockers.length === 0, target, open_blockers: openBlockers };
+}
+
 function parseArgs(argv) {
   const opts = { format: "json", issues: "-" };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === "--issues") opts.issues = flagValue(argv, i++);
+    else if (a === "--check-target") opts.checkTarget = flagValue(argv, i++);
+    else if (a === "--baseline") opts.baseline = flagValue(argv, i++);
     else if (a === "--roadmap") opts.roadmap = flagValue(argv, i++);
     else if (a === "--repo") opts.repo = flagValue(argv, i++);
     else if (a === "--format") opts.format = flagValue(argv, i++);
@@ -563,7 +631,7 @@ function main() {
     const opts = parseArgs(process.argv.slice(2));
     if (opts.help) {
       console.log(
-        "Usage: triage-graph.mjs --issues <path|-> [--roadmap <path>] [--repo <path>] [--format json|markdown]"
+        "Usage: triage-graph.mjs --issues <path|-> [--roadmap <path> | --baseline <path> | --check-target <ISSUE-ID>] [--repo <path>] [--format json|markdown]"
       );
       process.exit(0);
     }
@@ -574,6 +642,27 @@ function main() {
     const issues = JSON.parse(rawIssues);
     if (!Array.isArray(issues)) {
       throw new Error("Issues input must be a JSON array.");
+    }
+    if (opts.checkTarget !== undefined) {
+      if (opts.baseline || opts.roadmap || opts.format !== "json") {
+        throw new Error("--check-target uses JSON and cannot be combined with --baseline or --roadmap.");
+      }
+      const result = checkTarget(issues, opts.checkTarget);
+      console.log(JSON.stringify(result));
+      process.exitCode = result.ok ? 0 : 1;
+      return;
+    }
+    if (opts.baseline) {
+      if (opts.roadmap) throw new Error("Use --baseline or --roadmap.");
+      if (!["json", "markdown"].includes(opts.format)) throw new Error("Use json or markdown.");
+      const baseline = JSON.parse(fs.readFileSync(opts.baseline, "utf8"));
+      for (const [label, registry] of [["Current", issues], ["Baseline", baseline]]) {
+        const validation = validateIssueRegistry(registry);
+        if (!validation.ok) throw new Error(`${label} registry: ${validation.errors.join("\n")}`);
+      }
+      const diff = diffIssueRegistries(issues, baseline);
+      console.log(opts.format === "json" ? JSON.stringify(diff) : renderRegistryDiff(diff));
+      return;
     }
     let proposals = [];
     if (opts.roadmap) {

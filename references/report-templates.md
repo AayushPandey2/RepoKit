@@ -12,7 +12,7 @@ Load this file only at the final reporting step. Keep every report short and cle
 
 ## 1. Issue Card (`repo-audit-report.md` and `pr-audit-report.md`)
 
-```markdown
+````markdown
 ### ISSUE-[ID]: Short Issue Title
 - Severity: P0 | P1 | P2 | P3 | P4
 - Evidence status: CONFIRMED | INTERMITTENT | SUSPECTED | DISPROVED | BLOCKED | DUPLICATE
@@ -28,7 +28,7 @@ Load this file only at the final reporting step. Keep every report short and cle
   ```
 - Blast radius and test coverage: Affected callers and missing tests.
 - Fix direction and reviewer verdict: One-sentence fix direction and verdict.
-```
+````
 
 ## 2. Candidate Card (`bug-solution-report.md`)
 
@@ -83,3 +83,14 @@ Load this file only at the final reporting step. Keep every report short and cle
 - **`rollback-plan.md`:** Exact `git reset` / `git branch -D` commands and post-revert test command.
 - **`verification-report.md`:** Scope (`base..HEAD`), 3x repro table, differential mutation kill rate, sibling sweep, benchmark delta, security check, and skeptical verdict.
 - **`triage-plan.md`:** Summary counts, cycle/conflict alerts, Mermaid `flowchart TD` graph, wave tables, and copy-paste `/repokit-fix` / `/repokit-apply` commands.
+
+## Audit Coverage Ledger
+
+Use this section in `repo-audit-report.md`. Add one row for each skipped path and command.
+
+| Item | Path, command, or count | Result or reason |
+| --- | --- | --- |
+| Source files | Scanned count / total count | Scope used for both counts |
+| Skipped path | Directory or file | Reason for exclusion |
+| Executed command | Exact command | Observed exit code |
+| Blocked command | Exact command | `BLOCKED` and cause |

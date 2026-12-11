@@ -1,6 +1,6 @@
 ---
 name: repokit-pr
-description: Run a read-only 2-iteration adversarial PR and diff audit by default (or 6 iterations for explicit deep analysis) with Anti-Bloat Gate and differential mutation check, delivering concise pr-audit-report.md and pr-issue-registry.json in the conversation. Use for /repokit-pr or pre-merge diff audits; not for full-repo audits.
+description: Review one pull request diff in 2 iterations. Use 6 iterations when the user requests Deep Mode. Return pr-audit-report.md and pr-issue-registry.json in the conversation.
 ---
 
 # `/repokit-pr`

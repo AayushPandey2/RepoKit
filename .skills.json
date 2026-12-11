@@ -17,7 +17,7 @@
     {
       "name": "repokit",
       "path": "SKILL.md",
-      "description": "Orchestrate RepoKit workflows (/repokit-analyze, /repokit-fix, /repokit-improve, /repokit-apply, /repokit-verify, /repokit-pr, /repokit-triage)."
+      "description": "Select a RepoKit command for a repository audit, review, repair, or measurement."
     },
     {
       "name": "repokit-analyze",
@@ -53,6 +53,21 @@
       "name": "repokit-triage",
       "path": "skills/repokit-triage/SKILL.md",
       "command": "commands/repokit-triage.md"
+    },
+    {
+      "name": "repokit-sec",
+      "path": "skills/repokit-sec/SKILL.md",
+      "command": "commands/repokit-sec.md"
+    },
+    {
+      "name": "repokit-bench",
+      "path": "skills/repokit-bench/SKILL.md",
+      "command": "commands/repokit-bench.md"
+    },
+    {
+      "name": "repokit-bisect",
+      "path": "skills/repokit-bisect/SKILL.md",
+      "command": "commands/repokit-bisect.md"
     }
   ]
 }

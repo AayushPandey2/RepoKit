@@ -2,13 +2,11 @@
 
 # RepoKit
 
-### Evidence-driven repository engineering for AI agents.
-
-**Find what breaks. Prove what works. Ship only what survives.**
+Repository audits, reviews, benchmarks, and verification for coding agents.
 
 [![Node.js](https://img.shields.io/badge/Node.js-18%2B-417E38?style=flat-square&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 [![Dependencies](https://img.shields.io/badge/dependencies-0-64748B?style=flat-square)](package.json)
-[![Commands](https://img.shields.io/badge/commands-7-2563EB?style=flat-square)](#command-reference)
+[![Commands](https://img.shields.io/badge/commands-10-2563EB?style=flat-square)](#command-reference)
 [![License](https://img.shields.io/badge/license-MIT-64748B?style=flat-square)](package.json)
 [![Stars](https://img.shields.io/github/stars/AayushPandey2/RepoKit?style=flat-square&color=D97706)](https://github.com/AayushPandey2/RepoKit/stargazers)
 
@@ -18,11 +16,11 @@
 
 <br>
 
-| 07 | 00 | 02–03 | 06 |
+| 10 | 00 | 02–03 | 06 |
 | :---: | :---: | :---: | :---: |
 | Engineering Commands | External Dependencies | Default Iterations¹ | Verification Gates |
 
-<sub>¹ For iterative commands; deeper analysis is available on demand.</sub>
+<sub>¹ Applies to iterative commands. Request Deep Mode to use more iterations.</sub>
 
 </div>
 
@@ -30,15 +28,9 @@
 
 ## What is RepoKit?
 
-RepoKit is a zero-dependency, cross-agent skill suite that turns repository audits, bug fixes, pull request reviews and improvement proposals into **evidence-based engineering workflows**.
-
-Instead of trusting an agent's first interpretation of a codebase, RepoKit asks it to reproduce failures, challenge assumptions, compare competing solutions, measure trade-offs and independently verify results.
-
-Experiments run in disposable repository sandboxes. Reports pass deterministic validation gates before delivery.
-
-It is not another code generator. It is a structured decision-making and verification layer for the coding agents you already use.
-
-> **A bug must be reproducible. A fix must survive testing. A feature must justify its complexity.**
+RepoKit gives coding agents procedures for audits, pull request reviews, fixes, and improvement proposals.
+The agent reproduces failures, compares solutions, measures changes, and verifies results.
+The agent runs experiments in temporary copies. RepoKit checks report formats before delivery.
 
 ## Why RepoKit?
 
@@ -92,7 +84,7 @@ Reload the agent if it has not discovered the newly installed skills.
 
 ### 3. Start an Audit
 
-Enter this in your **agent conversation**, not in a terminal:
+Enter this command in the agent conversation.
 
 ```text
 /repokit-analyze
@@ -133,7 +125,7 @@ Its installer supports five user-level discovery roots.
 | `gemini` | `~/.gemini/skills` | Gemini CLI |
 | `github` | `~/.github/skills` | Compatible GitHub Copilot environments |
 
-The installer registers the central `repokit` skill and seven standalone command wrappers.
+The installer registers the central `repokit` skill and ten standalone command wrappers.
 
 Exact discovery behavior and invocation syntax depend on the host. Hosts without slash-command support can invoke the skill by name using a natural-language request.
 
@@ -196,7 +188,7 @@ node scripts/cli.mjs doctor --target all
 
 ## The Repository Engineering Loop
 
-Seven commands. One connected lifecycle.
+Ten commands cover the repository engineering workflow.
 
 Each stage can also run independently when its required inputs are available.
 
@@ -234,6 +226,9 @@ flowchart TD
 | [`/repokit-improve`](commands/repokit-improve.md) | 3 / 10 | Prove improvements and reject bloat | Read-only |
 | [`/repokit-apply`](commands/repokit-apply.md) | Guided | Apply approved changes with rollback | Opt-in local write |
 | [`/repokit-verify`](commands/repokit-verify.md) | 6 Gates | Independently verify applied changes | Read-only |
+| [`/repokit-sec`](commands/repokit-sec.md) | 3 / 8 | Audit repository security controls | Read-only |
+| [`/repokit-bench`](commands/repokit-bench.md) | 2 / 6 | Compare performance and scaling between two revisions | Read-only |
+| [`/repokit-bisect`](commands/repokit-bisect.md) | Git bisect | Find the first commit that causes a repeatable regression | Read-only |
 
 <details open>
 <summary><strong>01 — Analyze · Find defects and prove them</strong></summary>
@@ -583,11 +578,11 @@ Performs an independent differential re-audit against the pre-fix baseline and t
 
 RepoKit keeps routine work focused while preserving an explicit path to exhaustive investigation.
 
-| Mode | Analyze | PR | Fix | Improve |
-| --- | :---: | :---: | :---: | :---: |
-| Default | 3 | 2 | 3 | 3 |
-| Deep | 12 | 6 | 12 | 10 |
-| Custom | 1–12 | 1–6 | 1–12 | 1–10 |
+| Mode | Analyze | PR | Fix | Improve | Sec | Bench |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Default | 3 | 2 | 3 | 3 | 3 | 2 |
+| Deep | 12 | 6 | 12 | 10 | 8 | 6 |
+| Custom | 1–12 | 1–6 | 1–12 | 1–10 | 1–8 | 1–6 |
 
 ### Default Mode
 
@@ -673,7 +668,7 @@ Inspect important reproduction logs and benchmark results before accepting them.
 
 Each completed command produces exactly two named outputs.
 
-Reports and structured handoff artifacts are returned directly in the agent conversation rather than automatically written into the target repository.
+The agent sends both files in the conversation.
 
 | Command | Primary Deliverable | Companion Deliverable |
 | --- | --- | --- |
@@ -684,6 +679,9 @@ Reports and structured handoff artifacts are returned directly in the agent conv
 | Improve | `improvement-roadmap.md` | `rejected-proposals.md` |
 | Apply | `apply-report.md` | `rollback-plan.md` |
 | Verify | `verification-report.md` | `issue-registry.json` (updated) |
+| Sec | `security-audit-report.md` | `security-findings.json` |
+| Bench | `benchmark-report.md` | `benchmark-results.json` |
+| Bisect | `bisect-report.md` | `issue-registry.json` |
 
 Save deliverables to disk only when explicitly requested.
 
@@ -695,7 +693,7 @@ A paused run may return a checkpoint instead of the final report pair. Temporary
 
 <div align="center">
 
-**Six read-only commands. One explicitly authorized writer.**
+**Nine commands use read-only repository access. Apply requires user authorization.**
 
 </div>
 
@@ -716,10 +714,11 @@ flowchart TD
 | Guardrail | Behavior |
 | --- | --- |
 | Production Isolation | Read-only workflows perform mutations and experiments in disposable copies, not the original working tree |
-| Remote Push Protection | Sandbox Git push URL is set to `DISABLED_BY_REPOKIT`; workflows prohibit remote writes |
+| Remote Push Protection | RepoKit sets the sandbox Git push URL to `DISABLED_BY_REPOKIT`. Commands prohibit remote writes. |
 | Integrity Verification | SHA-256 snapshots and `verify-clean` checks detect changes to the original repository |
 | Dirty-Tree Protection | Apply refuses to begin with uncommitted changes |
 | Drift Detection | Apply verifies exact expected source context before editing |
+| Issue Blockers | Apply checks direct and transitive blockers before it creates a branch when the user supplies an issue registry |
 | Branch Protection | Apply creates a fresh local branch and never directly edits an existing branch |
 | Automatic Rollback | Failed mandatory application checks trigger rollback |
 | Credential Protection | Workflows prohibit exposing credentials |
@@ -782,8 +781,8 @@ When independent subagents are unavailable, the host performs separate review pa
 | Path | Responsibility |
 | --- | --- |
 | [`SKILL.md`](SKILL.md) | Central router, command selection, depth policy and shared invariants |
-| [`commands/`](commands/) | Seven self-contained engineering protocols |
-| [`skills/`](skills/) | Seven standalone discovery wrappers |
+| [`commands/`](commands/) | Ten command procedures |
+| [`skills/`](skills/) | Ten discovery wrappers |
 | [`schemas/`](schemas/) | Draft 2020-12 JSON schemas |
 | [`scripts/cli.mjs`](scripts/cli.mjs) | Multi-host installer, update, uninstall and doctor |
 | [`scripts/isolate-repo.mjs`](scripts/isolate-repo.mjs) | Snapshot, sandbox creation, integrity checks, listing and cleanup |
@@ -792,6 +791,13 @@ When independent subagents are unavailable, the host performs separate review pa
 | [`evaluations/`](evaluations/) | Four-layer offline evaluation and self-audit suite |
 | [`.skills.json`](.skills.json) | Multi-host skill manifest |
 | [`package.json`](package.json) | Node.js requirements, package metadata and npm commands |
+
+### Analysis Tools
+
+- Use `npm run scan -- --repo .` to rank files by commit count, length, and branch density.
+- Use `npm run isolate -- verify-repro --repo . --issues issue-registry.json` to check trusted reproduction commands.
+- Use `npm run triage -- --issues current.json --baseline prior.json` to compare issue registries.
+- Use `npm run sarif -- --input issue-registry.json` to export SARIF 2.1.0.
 
 ### Schema Contracts
 
@@ -867,8 +873,6 @@ npm test
 | 02 · Script Integration | Validators, hostile inputs, dependency graphs, isolation and installer behavior |
 | 03 · Routing | Command recognition, explicit chaining and negative trigger cases |
 | 04 · Self-Audit | Context budgets, portability, stale references and executable scripts |
-
-The suite defines **17 automated checks**.
 
 These exercise the skill infrastructure. They are not a guarantee of the quality or completeness of every audit performed by a host agent.
 
@@ -978,7 +982,7 @@ Removing unnecessary code, simplifying abstractions, reducing dependencies and e
 </details>
 
 <details>
-<summary><strong>Are all seven commands required for every task?</strong></summary>
+<summary><strong>Are all ten commands required for every task?</strong></summary>
 
 <br>
 
@@ -1021,18 +1025,8 @@ The package declares the MIT license in [`package.json`](package.json).
 
 <div align="center">
 
-### Less speculation. Less bloat. More evidence.
-
-**Engineering decisions should be earned, not assumed.**
-
-<br>
-
 Built by [Aayush Pandey](https://github.com/AayushPandey2).
 
-If RepoKit makes your engineering workflow better, consider giving it a star.
-
 [![Star RepoKit](https://img.shields.io/badge/Star-RepoKit-181717?style=for-the-badge&logo=github&logoColor=white)](https://github.com/AayushPandey2/RepoKit)
-
-<sub>Audit rigorously. Fix intelligently. Improve deliberately. Verify independently.</sub>
 
 </div>

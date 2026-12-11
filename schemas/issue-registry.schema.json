@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://repokit.local/schemas/issue-registry.schema.json",
   "title": "RepoKit Issue Registry",
-  "description": "Machine-readable array of tracked issues emitted by /repokit-analyze, /repokit-pr, and /repokit-verify.",
+  "description": "Machine-readable array of tracked issues emitted by RepoKit issue workflows.",
   "type": "array",
   "items": {
     "type": "object",
@@ -87,7 +87,7 @@
       },
       "source_command": {
         "type": "string",
-        "enum": ["repokit-analyze", "repokit-pr", "repokit-verify"]
+        "enum": ["repokit-analyze", "repokit-pr", "repokit-verify", "repokit-sec", "repokit-bisect"]
       }
     }
   }

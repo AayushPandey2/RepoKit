@@ -1,7 +1,7 @@
 ---
 name: repokit-apply
-description: Apply an approved implementation-guide.md or improvement-roadmap.md proposal onto a clean dedicated local git branch with pre-flight drift checks, per-hunk verification, and auto-rollback.
-argument-hint: "[guide-or-roadmap] [repository-path] [branch-name] [proposal-id]"
+description: Apply an approved guide or proposal on a clean local Git branch. Check each change and roll back if a required check fails.
+argument-hint: "[guide-or-roadmap] [repository-path] [branch-name] [issue-or-proposal-id] [issue-registry]"
 ---
 
 # Guided Branch Application
@@ -12,8 +12,7 @@ argument-hint: "[guide-or-roadmap] [repository-path] [branch-name] [proposal-id]
 - **Repository Path:** Target git repository path (default: current workspace root).
 - **Branch Name (Optional):** New dedicated local branch name (default: `repokit/apply-<id>`).
 - **Proposal ID (Optional):** Target `PROP-[ID]` when applying from `improvement-roadmap.md`.
-
-NOTE: Pause to ask only if neither a guide nor a roadmap entry was supplied.
+- Supply the issue ID and `issue-registry.json` if available. Get the issue ID from the guide when it identifies the target.
 
 ## 1. Operating Rules
 
@@ -32,10 +31,19 @@ CAUTION: NEVER PUSH TO ANY REMOTE REPOSITORY, EXPOSE CREDENTIALS, OR MODIFY USER
 
 1. Confirm `<Repository Path>` is a valid git repository with a reachable `HEAD` commit.
 2. Confirm `git status --porcelain` is empty. Record the starting branch name and `HEAD` hash.
-3. Run `git checkout -b <Branch Name>`.
-4. Compare every hunk's `Lines to Remove (Before)` block against the live files on `<Branch Name>`.
-5. If any mismatch occurs, switch back to the starting branch, delete `<Branch Name>`, and report exact drift.
-6. Run the guide's baseline failing command (or baseline benchmark) and confirm the expected behavior.
+3. If the user supplies a registry for an issue, run the blocker check before you create the branch.
+
+   ```bash
+   node scripts/triage-graph.mjs --issues issue-registry.json --check-target ISSUE-ID
+   ```
+
+   Use `--issues -` to read the registry from standard input. Use the issue ID from the approved guide or ask the user for it.
+   If the check exits with code 1, report the open blocker IDs and stop. Continue only if the user explicitly approves an override.
+   If the check exits with code 2, correct the input before you continue.
+4. Run `git checkout -b <Branch Name>`.
+5. Compare each `Lines to Remove (Before)` block with the files on the new branch.
+6. If a block differs, switch back to the starting branch. Delete the new branch and report the difference.
+7. Run the guide's baseline command. Confirm the expected result.
 
 ## 3. Hunk Application and Auto-Rollback
 

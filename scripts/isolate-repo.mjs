@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { validateIssueRegistry } from "./validate-outputs.mjs";
 import { flagValue, isMain } from "./cli-utils.mjs";
 
 const SANDBOX_BASE = path.join(os.tmpdir(), "repokit-sandboxes");
@@ -19,6 +20,7 @@ function assertSafeName(value, label) {
 function runGit(cwd, args) {
   return spawnSync("git", ["-C", cwd, ...args], {
     encoding: "utf8",
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
     maxBuffer: 16 * 1024 * 1024,
   });
 }
@@ -29,19 +31,18 @@ function isGitRepo(repoPath) {
 }
 
 function getGitInfo(repoPath) {
-  if (!isGitRepo(repoPath)) {
+  const result = runGit(repoPath, ["status", "--porcelain=v2", "--branch"]);
+  if (result.status !== 0) {
     return { is_git: false, has_commits: false, head: null, status_porcelain: "" };
   }
-  const headRes = runGit(repoPath, ["rev-parse", "HEAD"]);
-  const hasCommits = headRes.status === 0;
-  const head = hasCommits ? headRes.stdout.trim() : null;
-  const statusRes = runGit(repoPath, ["status", "--porcelain=v1"]);
-  const statusPorcelain = statusRes.status === 0 ? statusRes.stdout.trimEnd() : "";
+  const lines = result.stdout.split(/\r?\n/);
+  const oid = lines.find((line) => line.startsWith("# branch.oid "))?.slice("# branch.oid ".length);
+  const head = oid && oid !== "(initial)" ? oid : null;
   return {
     is_git: true,
-    has_commits: hasCommits,
+    has_commits: head !== null,
     head,
-    status_porcelain: statusPorcelain,
+    status_porcelain: lines.filter((line) => line && !line.startsWith("#")).join("\n"),
   };
 }
 
@@ -96,6 +97,8 @@ function copyTreeSafe(srcDir, dstDir) {
     const srcPath = path.join(srcDir, entry);
     const dstPath = path.join(dstDir, entry);
     const st = fs.lstatSync(srcPath);
+    // A worktree or submodule gitfile can refer to Git metadata in the original checkout.
+    if (entry === ".git" && !st.isDirectory()) continue;
     if (st.isDirectory()) {
       copyTreeSafe(srcPath, dstPath);
     } else if (st.isSymbolicLink()) {
@@ -109,7 +112,7 @@ function copyTreeSafe(srcDir, dstDir) {
 }
 
 function disableSandboxPush(slotPath) {
-  if (!isGitRepo(slotPath)) return false;
+  if (!fs.lstatSync(path.join(slotPath, ".git"), { throwIfNoEntry: false })?.isDirectory() || !isGitRepo(slotPath)) return false;
   const remotesRes = runGit(slotPath, ["remote"]);
   if (remotesRes.status !== 0) return true;
   const remotes = remotesRes.stdout
@@ -143,7 +146,63 @@ function readState(runId) {
   }
 }
 
-// Hold the lock only for the read-modify-write. Readers see complete JSON via rename.
+function lockIsStale(lock, mtimeMs) {
+  if (Date.now() - mtimeMs > 30000) return true;
+  let owner;
+  try {
+    owner = JSON.parse(fs.readFileSync(path.join(lock, "owner.json"), "utf8"));
+  } catch (err) {
+    if (err.code === "ENOENT" || err instanceof SyntaxError) return false;
+    throw err;
+  }
+  if (Number.isFinite(owner?.at) && Date.now() - owner.at > 30000) return true;
+  if (!Number.isInteger(owner?.pid) || owner.pid <= 0) return false;
+  try {
+    process.kill(owner.pid, 0);
+  } catch (err) {
+    if (err.code === "ESRCH") return true;
+    if (err.code !== "EPERM") throw err;
+  }
+  return false;
+}
+
+function reclaimStaleLock(lock) {
+  const observed = fs.statSync(lock, { throwIfNoEntry: false });
+  if (!observed || !lockIsStale(lock, observed.mtimeMs)) return false;
+  const claim = path.join(lock, "reclaim");
+  try {
+    fs.mkdirSync(claim);
+  } catch (err) {
+    if (["ENOENT", "EEXIST"].includes(err.code)) return false;
+    throw err;
+  }
+  const retired = `${lock}.${crypto.randomUUID()}.stale`;
+  try {
+    const current = fs.statSync(lock, { throwIfNoEntry: false });
+    if (observed.ino !== current?.ino || observed.dev !== current.dev || !lockIsStale(lock, observed.mtimeMs)) {
+      return false;
+    }
+    fs.renameSync(lock, retired);
+    return true;
+  } catch (err) {
+    if (err.code === "ENOENT") return false;
+    throw err;
+  } finally {
+    if (fs.existsSync(retired)) fs.rmSync(retired, { recursive: true, force: true });
+    else fs.rmSync(claim, { recursive: true, force: true });
+  }
+}
+
+function isLockOwner(ownerPath, owner) {
+  try {
+    return fs.readFileSync(ownerPath, "utf8") === owner;
+  } catch (err) {
+    if (err.code === "ENOENT") return false;
+    throw err;
+  }
+}
+
+// Hold the lock for the read, update, and atomic write.
 function updateState(runId, update) {
   const sf = stateFileForRun(runId);
   fs.mkdirSync(path.dirname(sf), { recursive: true });
@@ -155,24 +214,33 @@ function updateState(runId, update) {
       break;
     } catch (err) {
       if (err.code !== "EEXIST") throw err;
+      if (reclaimStaleLock(lock)) continue;
       if (performance.now() >= deadline) {
         throw new Error(`Timed out waiting for sandbox state lock: ${lock}`);
       }
       Atomics.wait(stateLockWait, 0, 0, 10);
     }
   }
+  const ownerPath = path.join(lock, "owner.json");
+  const owner = JSON.stringify({ pid: process.pid, at: Date.now() });
   const temporary = `${sf}.${crypto.randomUUID()}.tmp`;
+  let ownerWritten = false;
   try {
+    fs.writeFileSync(ownerPath, owner, { flag: "wx" });
+    ownerWritten = true;
     const current = readState(runId);
     const state = update(current);
     if (state !== current) {
       fs.writeFileSync(temporary, `${JSON.stringify(state, null, 2)}\n`, { flag: "wx" });
+      if (!isLockOwner(ownerPath, owner)) throw new Error(`Lost sandbox state lock: ${lock}`);
       fs.renameSync(temporary, sf);
     }
     return state;
   } finally {
     fs.rmSync(temporary, { force: true });
-    fs.rmdirSync(lock);
+    if (!ownerWritten || isLockOwner(ownerPath, owner)) {
+      fs.rmSync(lock, { recursive: true, force: true });
+    }
   }
 }
 
@@ -182,20 +250,23 @@ function snapshotState(repo, runId, initializeOnly = false) {
     throw new Error(`Repository path does not exist or is not a directory: ${repoPath}`);
   }
   assertSafeName(runId, "run ID");
-  const gitInfo = getGitInfo(repoPath);
-  const { file_hashes, tree_sha256 } = computeWorkingTreeHashes(repoPath);
-  return updateState(runId, (existing) => initializeOnly && existing ? existing : ({
-    run_id: runId,
-    repo_path: repoPath,
-    created_at: existing?.created_at || new Date().toISOString(),
-    baseline: {
-      ...gitInfo,
-      file_count: Object.keys(file_hashes).length,
-      tree_sha256,
-      file_hashes,
-    },
-    slots: existing?.slots || {},
-  }));
+  return updateState(runId, (existing) => {
+    if (initializeOnly && existing) return existing;
+    const gitInfo = getGitInfo(repoPath);
+    const { file_hashes, tree_sha256 } = computeWorkingTreeHashes(repoPath);
+    return {
+      run_id: runId,
+      repo_path: repoPath,
+      created_at: existing?.created_at || new Date().toISOString(),
+      baseline: {
+        ...gitInfo,
+        file_count: Object.keys(file_hashes).length,
+        tree_sha256,
+        file_hashes,
+      },
+      slots: existing?.slots || {},
+    };
+  });
 }
 
 export function createSnapshot({ repo, runId = defaultRunId() }) {
@@ -332,7 +403,12 @@ export function verifyClean({ runId, snapshotFile, repo }) {
   }
 
   const headChanged = currentGit.head !== baseline.head;
-  const statusChanged = currentGit.status_porcelain !== baseline.status_porcelain;
+  const savedStatus = baseline.status_porcelain;
+  const legacyStatus = typeof savedStatus === "string" && /^[ MADRCU?!]{2} /.test(savedStatus);
+  const currentStatus = legacyStatus
+    ? runGit(repoPath, ["status", "--porcelain=v1"]).stdout.trimEnd()
+    : currentGit.status_porcelain;
+  const statusChanged = currentStatus !== savedStatus;
   const clean =
     added.length === 0 &&
     modified.length === 0 &&
@@ -361,8 +437,13 @@ export function listRuns(runId = null) {
     return st ? [st] : [];
   }
   const runs = [];
-  for (const dir of fs.readdirSync(SANDBOX_BASE).sort()) {
-    const st = readState(dir);
+  const names = fs.readdirSync(SANDBOX_BASE, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map(({ name }) => name)
+    .sort();
+  for (const name of names) {
+    if (!SAFE_NAME_RE.test(name) || name === "." || name === "..") continue;
+    const st = readState(name);
     if (st) {
       runs.push({
         run_id: st.run_id,
@@ -433,6 +514,35 @@ export function runSandboxLog({ runId, slot, label, cmd = null, cmdArgs = null, 
     truncated: lines.length > tailLines,
     excerpt: excerptLines.join("\n"),
   };
+}
+
+export function verifyReproduction({ repo, issues, runId: requestedRun, tail = 10 }) {
+  const validation = validateIssueRegistry(issues);
+  if (!validation.ok) throw new Error(validation.errors.join("\n"));
+  if (!Number.isSafeInteger(tail) || tail < 1) throw new Error("--tail must be a positive integer.");
+  const retained = requestedRun !== undefined;
+  const runId = retained ? requestedRun : defaultRunId();
+  if (retained) {
+    const state = snapshotState(repo, runId, true);
+    if (state.repo_path !== path.resolve(repo)) {
+      throw new Error(`Run "${runId}" belongs to a different repository.`);
+    }
+  }
+  const slot = `repro-${crypto.randomUUID()}`;
+  try {
+    createSlot({ repo, runId, slot });
+    const results = [];
+    for (const issue of issues) {
+      if (!["CONFIRMED", "REOPENED"].includes(issue.status)) continue;
+      const { exit_code, duration_ms, log_path, excerpt } = runSandboxLog({
+        runId, slot, label: String(results.length + 1), cmd: issue.reproduction_command, tail: Math.min(tail, 10),
+      });
+      results.push({ id: issue.id, exit_code, duration_ms, log_path, excerpt, reproduced: exit_code !== 0 });
+    }
+    return { run_id: runId, slot, retained, results };
+  } finally {
+    if (!retained) cleanupSandboxes({ runId });
+  }
 }
 
 export function checkCheckpointDrift({ repo, checkpoint }) {
@@ -506,6 +616,7 @@ function usage() {
     "  isolate-repo.mjs snapshot --repo <path> [--run <runId>]",
     "  isolate-repo.mjs create --repo <path> --slot <slotName> [--run <runId>] [--strategy auto|clone|copy]",
     "  isolate-repo.mjs run-log --run <runId> --slot <slotName> --label <name> [--tail <lines>] (--cmd <command> | -- <args...>)",
+    "  isolate-repo.mjs verify-repro --repo <path> --issues <path|-> [--run <runId>] [--tail <lines>]",
     "  isolate-repo.mjs check-drift --checkpoint <path|-> [--repo <path>]",
     "  isolate-repo.mjs verify-clean --run <runId> | (--snapshot <file> [--repo <path>])",
     "  isolate-repo.mjs list [--run <runId>]",
@@ -570,6 +681,13 @@ function main() {
         cmdArgs: flags._ || null,
         tail: flags.tail ? parseInt(String(flags.tail), 10) : 15,
       });
+      console.log(JSON.stringify(out, null, 2));
+      return;
+    }
+    if (cmd === "verify-repro") {
+      if (!flags.repo || !flags.issues) throw new Error("verify-repro requires --repo and --issues.");
+      const issues = JSON.parse(fs.readFileSync(flags.issues === "-" ? 0 : flags.issues, "utf8"));
+      const out = verifyReproduction({ repo: flags.repo, issues, runId: flags.run, tail: Number(flags.tail ?? 10) });
       console.log(JSON.stringify(out, null, 2));
       return;
     }

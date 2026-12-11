@@ -177,6 +177,18 @@
       "id": "NEG-REGEX-EXPLAIN",
       "prompt": "Explain what this 3-line regex does.",
       "expected_command": null
-    }
+    },
+    {"id": "ROUTE-SEC-EXPLICIT", "prompt": "/repokit-sec --deep", "expected_command": "repokit-sec", "expected_chain": ["repokit-sec"]},
+    {"id": "ROUTE-SEC-POSITIVE", "prompt": "Audit security and trust boundaries across this repository.", "expected_command": "repokit-sec", "expected_chain": ["repokit-sec"]},
+    {"id": "ROUTE-BENCH-EXPLICIT", "prompt": "/repokit-bench main..HEAD medium fixtures", "expected_command": "repokit-bench", "expected_chain": ["repokit-bench"]},
+    {"id": "ROUTE-BENCH-POSITIVE", "prompt": "Compare latency and scaling between two Git revisions.", "expected_command": "repokit-bench", "expected_chain": ["repokit-bench"]},
+    {"id": "ROUTE-BISECT-EXPLICIT", "prompt": "/repokit-bisect v1.0 node repro.mjs", "expected_command": "repokit-bisect", "expected_chain": ["repokit-bisect"]},
+    {"id": "ROUTE-BISECT-POSITIVE", "prompt": "Find the first bad commit since the known good release with my reproduction command.", "expected_command": "repokit-bisect", "expected_chain": ["repokit-bisect"]},
+    {"id": "ROUTE-SEC-PR-COLLISION", "prompt": "Audit security in this repository pull request diff before merge.", "expected_command": "repokit-pr", "expected_chain": ["repokit-pr"]},
+    {"id": "ROUTE-BENCH-IMPROVE-COLLISION", "prompt": "Propose improvements in the roadmap and compare latency between prototypes.", "expected_command": "repokit-improve", "expected_chain": ["repokit-improve"]},
+    {"id": "ROUTE-BISECT-FIX-COLLISION", "prompt": "Fix the known root cause. We already used git bisect to find the first bad commit.", "expected_command": "repokit-fix", "expected_chain": ["repokit-fix"]},
+    {"id": "ROUTE-SEC-NEGATIVE", "prompt": "What is a security trust boundary?", "expected_command": null, "expected_chain": []},
+    {"id": "ROUTE-BENCH-NEGATIVE", "prompt": "What does peak RSS measure?", "expected_command": null, "expected_chain": []},
+    {"id": "ROUTE-BISECT-NEGATIVE", "prompt": "What does git bisect do?", "expected_command": null, "expected_chain": []}
   ]
 }

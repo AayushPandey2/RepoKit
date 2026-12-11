@@ -100,7 +100,8 @@ function renderWrapperStub(entry) {
     "",
     `# /${entry.name}`,
     "",
-    `Read [the complete command](../repokit/${cmdFile}) and [RepoKit invariants](../repokit/SKILL.md) before starting the task. Resolve all relative paths from the \`../repokit/\` directory.`,
+    `Read [the command](../repokit/${cmdFile}) and [the RepoKit rules](../repokit/SKILL.md).`,
+    "Resolve relative paths from the `../repokit/` directory.",
     "",
   ].join("\n");
 }
@@ -131,7 +132,10 @@ export function runInstall({ target = "agents", mode = "symlink", dryRun = false
           if (!fs.existsSync(sp)) continue;
           const st = fs.lstatSync(sp);
           if (st.isDirectory()) copyTree(sp, dp);
-          else fs.copyFileSync(sp, dp);
+          else {
+            fs.copyFileSync(sp, dp);
+            fs.chmodSync(dp, st.mode & 0o777);
+          }
         }
       }
     }
@@ -228,13 +232,28 @@ export function runDoctor({ target = "agents", home = os.homedir() }) {
     "references/deep-fix.md",
     "references/deep-improve.md",
     "references/deep-pr.md",
+    "references/deep-sec.md",
+    "references/deep-bench.md",
   ];
   for (const rf of refFiles) {
-    if (!fs.existsSync(path.join(REPO_ROOT, rf))) {
+    const reference = path.join(REPO_ROOT, rf);
+    if (!fs.existsSync(reference) || !fs.statSync(reference).isFile()) {
       errors.push(`Missing reference file: ${rf}`);
     }
   }
   checks.push(`local manifest entries (${manifest.entries.length}) + schemas (3) + references (${refFiles.length})`);
+
+  for (const script of ["scripts/scan-hotspots.mjs", "scripts/export-sarif.mjs"]) {
+    try {
+      const scriptPath = path.join(REPO_ROOT, script);
+      fs.accessSync(scriptPath, fs.constants.X_OK);
+      if (!fs.readFileSync(scriptPath, "utf8").startsWith("#!/usr/bin/env node\n")) {
+        errors.push(`Missing Node.js shebang in ${script}`);
+      }
+    } catch (err) {
+      errors.push(`Cannot execute ${script}: ${err.message}`);
+    }
+  }
 
   // 3. Target installation checks
   const targets = resolveTargets(target, home);
@@ -261,9 +280,14 @@ export function runDoctor({ target = "agents", home = os.homedir() }) {
           errors.push(`Missing wrapper skill at ${wSkill}`);
         } else {
           const content = fs.readFileSync(wSkill, "utf8");
-          const linkM = content.match(/\(\.\.\/repokit\/([^)]+)\)/);
-          if (!linkM || !fs.existsSync(path.join(mainDst, linkM[1]))) {
-            errors.push(`Wrapper ${wSkill} has broken link to repokit command`);
+          const links = [...content.matchAll(/\(\.\.\/repokit\/([^)]+)\)/g)];
+          if (links.length === 0) errors.push(`Wrapper ${wSkill} has no links to repokit`);
+          for (const [, target] of links) {
+            const targetPath = path.resolve(mainDst, target);
+            if (!targetPath.startsWith(mainDst + path.sep) ||
+                !fs.existsSync(targetPath) || !fs.statSync(targetPath).isFile()) {
+              errors.push(`Wrapper ${wSkill} has broken link to repokit file: ${target}`);
+            }
           }
         }
       }

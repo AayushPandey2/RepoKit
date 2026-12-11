@@ -12,6 +12,7 @@ argument-hint: "[repository-path] [target-scope] [environment-constraints] [dept
 - **Target Scope:** Full repository or specific modules (default: full repository).
 - **Environment Constraints:** OS, runtime, or network limits (default: auto-detect limits).
 - **Depth / Iterations (Optional):** Default is **3 iterations**. Run `N` (`1..12`) if specified. Run **12 iterations** only for explicit `deep`, `deep analysis`, `full`, or `--deep`.
+- **Prior registry (optional)** Use `--baseline` with a prior registry file.
 - **Resume Checkpoint (Optional):** `repokit-checkpoint.json` from conversation or a user-saved path.
 
 ## 1. Operating Rules
@@ -37,13 +38,16 @@ CAUTION: DO NOT EXPOSE CREDENTIALS, CHANGE REMOTE REPOSITORIES, OR DAMAGE USER D
 
 ## 3. Audit Loop (3 Iterations Default / 12 Iterations Deep)
 
-Cycle: **Inspect -> Hypothesize -> Attack -> Run -> Break -> Reproduce -> Independently Check -> Record**
+Use this sequence for each iteration. Inspect, form a hypothesis, run a check, repeat the check, and record the result.
+
+In Iteration 1, run `node scripts/scan-hotspots.mjs --repo "<Repository Path>"` before you read full files.
+Use the ranked results to select files for review. Record the limit if Git history is unavailable.
 
 #### Default Mode (3 Iterations)
 
 Report sections `### Iteration 1` through `### Iteration 3` in `repo-audit-report.md`:
 - **Iteration 1 — Structure, Hotspots & Core Defects:** Check entry points, broken imports, high-churn files, pipeline boundaries, and core edge-case repros.
-- **Iteration 2 — Security, Reliability, Performance & Configs:** Check concurrency/fault recovery, dependency/env traps, injection/trust PoCs, hot-path scaling, and instruction/config conflicts.
+- **Iteration 2 — Security, Reliability, Performance & Configs:** Check concurrency/fault recovery, dependency/env traps, input validation and trust boundaries, hot-path scaling, and instruction/config conflicts.
 - **Iteration 3 — Skeptical Review, Dependency Map & Scoring:** Merge duplicate root causes, map `blocking_ids`, run a skeptical pass, and score honestly.
 
 #### Deep Mode (12 Iterations — Explicit Deep Analysis Only)
@@ -82,14 +86,33 @@ Severities: `P0` (Critical), `P1` (High), `P2` (Medium), `P3` (Low), `P4` (Infor
 
 Do not give full marks to untested areas.
 
-## 6. Required Outputs and Completion Gate
+## 6. Check Reproduction and Compare Registries
 
-Deliver ONLY these 2 concise outputs in the conversation (never save to disk automatically):
-1. **`repo-audit-report.md`** — Executive score, architecture summary, iteration summaries, and active findings formatted via `report-templates.md` (`<= 10`-line excerpts; Default Mode prints only a 1-line count for `DISPROVED`).
-2. **`issue-registry.json`** — Array matching `schemas/issue-registry.schema.json` for `/repokit-triage` and `/repokit-fix`.
+Review the reproduction commands before execution. Use only commands that you trust to run in a disposable working copy.
 
-Before finishing, verify all gates:
-1. All active iterations completed (`3` default, `12` deep, or custom `N`).
-2. `node scripts/validate-outputs.mjs --type audit-report --depth <default|deep>` (or `--iterations N`) passes.
-3. `node scripts/validate-outputs.mjs --type issue-registry` passes.
-4. `node scripts/isolate-repo.mjs verify-clean` passes and `cleanup` removes all sandboxes.
+```bash
+node scripts/isolate-repo.mjs verify-repro --repo "$repo" --issues "$current" --run "$run" --tail 10
+node scripts/triage-graph.mjs --issues "$current" --baseline "$prior" --format markdown
+```
+
+The reproduction gate runs each `CONFIRMED` or `REOPENED` issue in one temporary slot. A nonzero exit records a reproduction. Exit zero leaves the issue unverified.
+Use `--run` to keep the slot and logs until cleanup. Omit `--run` to remove them after the gate records the results.
+Use `--format json` for counts and issue IDs. A missing current entry alone gives no evidence that a fix passed.
+If the user requests SARIF, run `node scripts/export-sarif.mjs --input "$current"`. Save the export only if the user requests a file.
+
+## 7. Required Outputs and Completion Gate
+
+Send these two files in the conversation. Save them to disk only if the user asks.
+
+1. **`repo-audit-report.md`** Include the score, architecture summary, iteration summaries, active findings, and the Audit Coverage Ledger.
+2. **`issue-registry.json`** Use the issue registry schema. Record evidence for active findings.
+
+Use the ledger in [the report templates](../references/report-templates.md). Record scanned and total source files, each skipped path and its reason, executed commands, and `BLOCKED` commands.
+Include the ledger in a checkpoint if you pause the audit.
+
+Before you finish, check the following items.
+
+1. Complete the active iterations.
+2. Validate the report with `validate-outputs.mjs --type audit-report --depth <default|deep>` or use `--iterations N`.
+3. Validate the registry with `validate-outputs.mjs --type issue-registry`.
+4. Run `isolate-repo.mjs verify-clean` and `cleanup` for the temporary run.
