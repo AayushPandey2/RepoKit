@@ -4,10 +4,11 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { flagValue, isMain } from "./cli-utils.mjs";
 
 const SANDBOX_BASE = path.join(os.tmpdir(), "repokit-sandboxes");
 const SAFE_NAME_RE = /^[a-zA-Z0-9._-]+$/;
+const stateLockWait = new Int32Array(new SharedArrayBuffer(4));
 
 function assertSafeName(value, label) {
   if (!value || !SAFE_NAME_RE.test(value) || value === "." || value === "..") {
@@ -44,9 +45,9 @@ function getGitInfo(repoPath) {
   };
 }
 
-function hashFileEntry(fullPath, lstat) {
+function hashFileEntry(fullPath, entry, buffer) {
   const hash = crypto.createHash("sha256");
-  if (lstat.isSymbolicLink()) {
+  if (entry.isSymbolicLink()) {
     hash.update("SYMLINK:");
     hash.update(fs.readlinkSync(fullPath));
     return hash.digest("hex");
@@ -54,10 +55,9 @@ function hashFileEntry(fullPath, lstat) {
   hash.update("FILE:");
   const fd = fs.openSync(fullPath, "r");
   try {
-    const buf = Buffer.allocUnsafe(65536);
     let bytesRead = 0;
-    while ((bytesRead = fs.readSync(fd, buf, 0, buf.length, null)) > 0) {
-      hash.update(buf.subarray(0, bytesRead));
+    while ((bytesRead = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0) {
+      hash.update(buffer.subarray(0, bytesRead));
     }
   } finally {
     fs.closeSync(fd);
@@ -66,27 +66,28 @@ function hashFileEntry(fullPath, lstat) {
 }
 
 export function computeWorkingTreeHashes(repoPath) {
-  const hashes = {};
+  const hashes = new Map();
+  const buffer = Buffer.allocUnsafe(65536);
   function walk(dir, relPrefix) {
-    const entries = fs.readdirSync(dir).sort();
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
     for (const entry of entries) {
-      if (entry === ".git") continue;
-      const fullPath = path.join(dir, entry);
-      const relPath = relPrefix ? `${relPrefix}/${entry}` : entry;
-      const st = fs.lstatSync(fullPath);
-      if (st.isDirectory()) {
+      if (entry.name === ".git") continue;
+      const fullPath = path.join(dir, entry.name);
+      const relPath = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
         walk(fullPath, relPath);
-      } else if (st.isFile() || st.isSymbolicLink()) {
-        hashes[relPath] = hashFileEntry(fullPath, st);
+      } else if (entry.isFile() || entry.isSymbolicLink()) {
+        hashes.set(relPath, hashFileEntry(fullPath, entry, buffer));
       }
     }
   }
   walk(repoPath, "");
   const treeHash = crypto.createHash("sha256");
-  for (const key of Object.keys(hashes).sort()) {
-    treeHash.update(`${key}\0${hashes[key]}\n`);
+  const sortedEntries = [...hashes.keys()].sort().map((key) => [key, hashes.get(key)]);
+  for (const [key, digest] of sortedEntries) {
+    treeHash.update(`${key}\0${digest}\n`);
   }
-  return { file_hashes: hashes, tree_sha256: treeHash.digest("hex") };
+  return { file_hashes: Object.fromEntries(sortedEntries), tree_sha256: treeHash.digest("hex") };
 }
 
 function copyTreeSafe(srcDir, dstDir) {
@@ -134,17 +135,48 @@ function stateFileForRun(runId) {
 
 function readState(runId) {
   const sf = stateFileForRun(runId);
-  if (!fs.existsSync(sf)) return null;
-  return JSON.parse(fs.readFileSync(sf, "utf8"));
+  try {
+    return JSON.parse(fs.readFileSync(sf, "utf8"));
+  } catch (err) {
+    if (err.code === "ENOENT") return null;
+    throw err;
+  }
 }
 
-function writeState(runId, state) {
+// Hold the lock only for the read-modify-write. Readers see complete JSON via rename.
+function updateState(runId, update) {
   const sf = stateFileForRun(runId);
   fs.mkdirSync(path.dirname(sf), { recursive: true });
-  fs.writeFileSync(sf, `${JSON.stringify(state, null, 2)}\n`, "utf8");
+  const lock = `${sf}.lock`;
+  const deadline = performance.now() + 10000;
+  for (;;) {
+    try {
+      fs.mkdirSync(lock);
+      break;
+    } catch (err) {
+      if (err.code !== "EEXIST") throw err;
+      if (performance.now() >= deadline) {
+        throw new Error(`Timed out waiting for sandbox state lock: ${lock}`);
+      }
+      Atomics.wait(stateLockWait, 0, 0, 10);
+    }
+  }
+  const temporary = `${sf}.${crypto.randomUUID()}.tmp`;
+  try {
+    const current = readState(runId);
+    const state = update(current);
+    if (state !== current) {
+      fs.writeFileSync(temporary, `${JSON.stringify(state, null, 2)}\n`, { flag: "wx" });
+      fs.renameSync(temporary, sf);
+    }
+    return state;
+  } finally {
+    fs.rmSync(temporary, { force: true });
+    fs.rmdirSync(lock);
+  }
 }
 
-export function createSnapshot({ repo, runId = defaultRunId() }) {
+function snapshotState(repo, runId, initializeOnly = false) {
   const repoPath = path.resolve(repo);
   if (!fs.existsSync(repoPath) || !fs.statSync(repoPath).isDirectory()) {
     throw new Error(`Repository path does not exist or is not a directory: ${repoPath}`);
@@ -152,8 +184,7 @@ export function createSnapshot({ repo, runId = defaultRunId() }) {
   assertSafeName(runId, "run ID");
   const gitInfo = getGitInfo(repoPath);
   const { file_hashes, tree_sha256 } = computeWorkingTreeHashes(repoPath);
-  const existing = readState(runId);
-  const state = {
+  return updateState(runId, (existing) => initializeOnly && existing ? existing : ({
     run_id: runId,
     repo_path: repoPath,
     created_at: existing?.created_at || new Date().toISOString(),
@@ -164,17 +195,21 @@ export function createSnapshot({ repo, runId = defaultRunId() }) {
       file_hashes,
     },
     slots: existing?.slots || {},
-  };
-  writeState(runId, state);
+  }));
+}
+
+export function createSnapshot({ repo, runId = defaultRunId() }) {
+  const state = snapshotState(repo, runId);
+  const { baseline } = state;
   return {
     run_id: runId,
-    repo_path: repoPath,
-    is_git: gitInfo.is_git,
-    has_commits: gitInfo.has_commits,
-    head: gitInfo.head,
-    dirty: gitInfo.status_porcelain !== "",
-    file_count: state.baseline.file_count,
-    tree_sha256,
+    repo_path: state.repo_path,
+    is_git: baseline.is_git,
+    has_commits: baseline.has_commits,
+    head: baseline.head,
+    dirty: baseline.status_porcelain !== "",
+    file_count: baseline.file_count,
+    tree_sha256: baseline.tree_sha256,
     state_file: stateFileForRun(runId),
   };
 }
@@ -190,62 +225,72 @@ export function createSlot({ repo, runId = defaultRunId(), slot, strategy = "aut
     if (!repo) {
       throw new Error("--repo is required when creating the first slot for a run.");
     }
-    createSnapshot({ repo, runId });
-    state = readState(runId);
+    state = snapshotState(repo, runId, true);
   }
   const repoPath = state.repo_path;
-  if (state.slots[slot]) {
+  if (Object.hasOwn(state.slots, slot)) {
     throw new Error(`Slot "${slot}" already exists in run "${runId}".`);
   }
   const slotPath = path.join(SANDBOX_BASE, runId, "slots", slot);
-  if (fs.existsSync(slotPath)) {
-    throw new Error(`Slot path already exists on disk: ${slotPath}`);
-  }
-  fs.mkdirSync(path.dirname(slotPath), { recursive: true });
-
   const b = state.baseline;
   let strategyUsed = strategy;
   if (strategy === "auto") {
     strategyUsed = b.is_git && b.has_commits && b.status_porcelain === "" ? "clone" : "copy";
   }
 
-  if (strategyUsed === "clone") {
-    if (!b.is_git || !b.has_commits) {
-      throw new Error(`Cannot use clone strategy for non-git or empty repo: ${repoPath}`);
-    }
-    const cloneRes = spawnSync(
-      "git",
-      ["clone", "--local", "--no-hardlinks", "--quiet", repoPath, slotPath],
-      { encoding: "utf8" }
-    );
-    if (cloneRes.status !== 0) {
-      throw new Error(`git clone failed: ${cloneRes.stderr || cloneRes.stdout}`);
-    }
-    const coRes = runGit(slotPath, ["checkout", "--detach", "--quiet", b.head]);
-    if (coRes.status !== 0) {
-      throw new Error(`git checkout --detach failed: ${coRes.stderr || coRes.stdout}`);
-    }
-  } else {
-    copyTreeSafe(repoPath, slotPath);
+  if (strategyUsed === "clone" && (!b.is_git || !b.has_commits)) {
+    throw new Error(`Cannot use clone strategy for non-git or empty repo: ${repoPath}`);
   }
 
-  const pushDisabled = disableSandboxPush(slotPath);
-  state.slots[slot] = {
-    slot,
-    path: slotPath,
-    strategy_used: strategyUsed,
-    push_disabled: pushDisabled,
-    created_at: new Date().toISOString(),
-  };
-  writeState(runId, state);
-  return {
-    run_id: runId,
-    repo_path: repoPath,
-    slot,
-    path: slotPath,
-    strategy_used: strategyUsed,
-    push_disabled: pushDisabled,
-  };
+  // Reserve the destination atomically so failure cleanup only removes our own slot.
+  fs.mkdirSync(path.dirname(slotPath), { recursive: true });
+  try {
+    fs.mkdirSync(slotPath);
+  } catch (err) {
+    if (err.code === "EEXIST") throw new Error(`Slot path already exists on disk: ${slotPath}`);
+    throw err;
+  }
+  try {
+    if (strategyUsed === "clone") {
+      const cloneRes = spawnSync(
+        "git",
+        ["clone", "--local", "--no-hardlinks", "--quiet", repoPath, slotPath],
+        { encoding: "utf8" }
+      );
+      if (cloneRes.status !== 0) {
+        throw new Error(`git clone failed: ${cloneRes.error?.message || cloneRes.stderr || cloneRes.stdout}`);
+      }
+      const coRes = runGit(slotPath, ["checkout", "--detach", "--quiet", b.head]);
+      if (coRes.status !== 0) {
+        throw new Error(`git checkout --detach failed: ${coRes.error?.message || coRes.stderr || coRes.stdout}`);
+      }
+    } else {
+      copyTreeSafe(repoPath, slotPath);
+    }
+
+    const result = {
+      run_id: runId,
+      repo_path: repoPath,
+      slot,
+      path: slotPath,
+      strategy_used: strategyUsed,
+      push_disabled: disableSandboxPush(slotPath),
+    };
+    updateState(runId, (current) => {
+      if (!current || current.repo_path !== repoPath || current.baseline.head !== b.head ||
+          current.baseline.tree_sha256 !== b.tree_sha256 ||
+          current.baseline.status_porcelain !== b.status_porcelain) {
+        throw new Error(`Snapshot changed while creating slot "${slot}" in run "${runId}".`);
+      }
+      const { slot, path, strategy_used, push_disabled } = result;
+      const metadata = { slot, path, strategy_used, push_disabled, created_at: new Date().toISOString() };
+      return { ...current, slots: { ...current.slots, [slot]: metadata } };
+    });
+    return result;
+  } catch (err) {
+    fs.rmSync(slotPath, { recursive: true, force: true });
+    throw err;
+  }
 }
 
 export function verifyClean({ runId, snapshotFile, repo }) {
@@ -274,14 +319,14 @@ export function verifyClean({ runId, snapshotFile, repo }) {
   const deleted = [];
 
   for (const [rel, hash] of Object.entries(currentHashes)) {
-    if (!(rel in baseline.file_hashes)) {
+    if (!Object.hasOwn(baseline.file_hashes, rel)) {
       added.push(rel);
     } else if (baseline.file_hashes[rel] !== hash) {
       modified.push(rel);
     }
   }
   for (const rel of Object.keys(baseline.file_hashes)) {
-    if (!(rel in currentHashes)) {
+    if (!Object.hasOwn(currentHashes, rel)) {
       deleted.push(rel);
     }
   }
@@ -335,7 +380,7 @@ export function runSandboxLog({ runId, slot, label, cmd = null, cmdArgs = null, 
   assertSafeName(slot, "slot name");
   assertSafeName(label, "log label");
   const state = readState(runId);
-  if (!state || !state.slots?.[slot]) {
+  if (!state || !Object.hasOwn(state.slots, slot)) {
     throw new Error(`Slot "${slot}" not found in run "${runId}".`);
   }
   const slotPath = state.slots[slot].path;
@@ -363,10 +408,12 @@ export function runSandboxLog({ runId, slot, label, cmd = null, cmdArgs = null, 
         });
   const durationMs = Date.now() - startMs;
 
-  const outPart = res.stdout || "";
-  const errPart = res.stderr || "";
-  const sep = outPart && errPart && !outPart.endsWith("\n") ? "\n" : "";
-  const combined = `${outPart}${sep}${errPart}`;
+  let combined = res.stdout || "";
+  for (const part of [res.stderr, res.error && `Spawn error: ${res.error.message}\n`]) {
+    if (!part) continue;
+    if (combined && !combined.endsWith("\n")) combined += "\n";
+    combined += part;
+  }
 
   const logsDir = path.join(SANDBOX_BASE, runId, "logs");
   fs.mkdirSync(logsDir, { recursive: true });
@@ -378,8 +425,8 @@ export function runSandboxLog({ runId, slot, label, cmd = null, cmdArgs = null, 
   const excerptLines = lines.slice(-tailLines);
 
   return {
-    ok: res.status === 0,
-    exit_code: res.status ?? 1,
+    ok: !res.error && res.status === 0,
+    exit_code: res.error ? res.status || 1 : res.status ?? 1,
     duration_ms: durationMs,
     log_path: logPath,
     total_lines: lines.length,
@@ -397,7 +444,8 @@ export function checkCheckpointDrift({ repo, checkpoint }) {
   const currentGit = getGitInfo(repoPath);
   const currentDirty = currentGit.status_porcelain !== "";
   const reasons = [];
-  if (currentGit.head !== cp.repo_commit_hash) {
+  const checkpointHead = cp.repo_commit_hash === "" ? null : cp.repo_commit_hash;
+  if (currentGit.head !== checkpointHead) {
     reasons.push(
       `HEAD changed from ${cp.repo_commit_hash ?? "null"} to ${currentGit.head ?? "null"}`
     );
@@ -432,7 +480,7 @@ export function cleanupSandboxes({ runId = null, all = false }) {
 }
 
 function parseFlags(argv) {
-  const flags = {};
+  const flags = Object.create(null);
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--") {
@@ -443,12 +491,10 @@ function parseFlags(argv) {
       throw new Error(`Unexpected positional argument: ${arg}`);
     }
     const key = arg.slice(2);
-    const next = argv[i + 1];
-    if (!next || next.startsWith("--")) {
+    if (key === "all") {
       flags[key] = true;
     } else {
-      flags[key] = next;
-      i += 1;
+      flags[key] = flagValue(argv, i++);
     }
   }
   return flags;
@@ -560,6 +606,6 @@ function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMain(import.meta.url)) {
   main();
 }

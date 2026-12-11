@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { flagValue, isMain } from "./cli-utils.mjs";
 
 const ACTIONABLE_STATUSES = new Set(["CONFIRMED", "INTERMITTENT", "PARTIAL", "REOPENED"]);
 const SEV_RANK = { P0: 0, P1: 1, P2: 2, P3: 3, P4: 4, "N/A": 5 };
@@ -24,7 +24,7 @@ function normalizeRootCause(rc) {
 function maxSeverity(sevs) {
   let best = "N/A";
   for (const s of sevs) {
-    if (s in SEV_RANK && SEV_RANK[s] < SEV_RANK[best]) {
+    if (Object.hasOwn(SEV_RANK, s) && SEV_RANK[s] < SEV_RANK[best]) {
       best = s;
     }
   }
@@ -90,11 +90,12 @@ export function parseRoadmapProposals(rawText) {
   return proposals;
 }
 
-function findCycles(ids, edgesFromBlockerToBlocked) {
+function analyzeDependencies(ids, edgesFromBlockerToBlocked) {
   const state = new Map();
   const stack = [];
   const cycles = [];
   const seen = new Set();
+  const finished = [];
 
   function dfs(u) {
     state.set(u, 1);
@@ -117,26 +118,90 @@ function findCycles(ids, edgesFromBlockerToBlocked) {
     }
     stack.pop();
     state.set(u, 2);
+    finished.push(u);
   }
 
   for (const id of ids) {
     if (!state.get(id)) dfs(id);
   }
-  return cycles;
+  return { cycles, finished };
+}
+
+// Collapse mutually reachable issues so every edge between components
+// still imposes a strict ordering, including edges between distinct cycles.
+function findComponents(finished, blockersOf) {
+  const visited = new Set();
+  const components = [];
+  for (const id of finished.reverse()) {
+    if (visited.has(id)) continue;
+    const members = [id];
+    visited.add(id);
+    for (let i = 0; i < members.length; i += 1) {
+      for (const blocker of blockersOf.get(members[i])) {
+        if (visited.has(blocker)) continue;
+        visited.add(blocker);
+        members.push(blocker);
+      }
+    }
+    components.push(members.sort());
+  }
+  return components;
+}
+
+function layerComponents(components, dependents) {
+  const componentOf = new Map();
+  for (const members of components) {
+    for (const id of members) componentOf.set(id, members);
+  }
+
+  const nextComponents = new Map();
+  const inDegree = new Map(components.map((members) => [members, 0]));
+  for (const members of components) {
+    const next = new Set();
+    for (const id of members) {
+      for (const dependent of dependents.get(id)) {
+        const target = componentOf.get(dependent);
+        if (target !== members) next.add(target);
+      }
+    }
+    nextComponents.set(members, next);
+    for (const target of next) inDegree.set(target, inDegree.get(target) + 1);
+  }
+
+  const waves = [];
+  let frontier = components.filter((members) => inDegree.get(members) === 0);
+  while (frontier.length > 0) {
+    const readyIds = frontier.filter((members) => members.length === 1).flat();
+    if (readyIds.length > 0) waves.push({ ids: readyIds.sort(), isCycle: false });
+
+    const readyCycles = frontier.filter((members) => members.length > 1);
+    readyCycles.sort(([a], [b]) => a.localeCompare(b));
+    for (const members of readyCycles) waves.push({ ids: members, isCycle: true });
+
+    const next = [];
+    for (const members of frontier) {
+      for (const target of nextComponents.get(members)) {
+        const remaining = inDegree.get(target) - 1;
+        inDegree.set(target, remaining);
+        if (remaining === 0) next.push(target);
+      }
+    }
+    frontier = next;
+  }
+  return waves;
 }
 
 function computeReachable(startId, adj) {
-  const visited = new Set();
-  const queue = [...(adj.get(startId) || [])];
-  while (queue.length > 0) {
-    const cur = queue.shift();
-    if (visited.has(cur) || cur === startId) continue;
-    visited.add(cur);
-    for (const nxt of adj.get(cur) || []) {
-      if (!visited.has(nxt)) queue.push(nxt);
+  const visited = new Set([startId]);
+  const queue = [startId];
+  for (let i = 0; i < queue.length; i += 1) {
+    for (const dependent of adj.get(queue[i])) {
+      if (visited.has(dependent)) continue;
+      visited.add(dependent);
+      queue.push(dependent);
     }
   }
-  return visited.size;
+  return visited.size - 1;
 }
 
 function makeUnionFind(items) {
@@ -154,6 +219,29 @@ function makeUnionFind(items) {
     if (ra !== rb) parent.set(rb, ra);
   }
   return { find, union };
+}
+
+function groupRelatedItems(ids, filesFor, rootCauseFor) {
+  const uf = makeUnionFind(ids);
+  const fileOwner = new Map();
+  const causeOwner = new Map();
+  function joinBy(owners, key, id) {
+    if (owners.has(key)) uf.union(owners.get(key), id);
+    else owners.set(key, id);
+  }
+  for (const id of ids) {
+    for (const file of filesFor(id)) joinBy(fileOwner, file, id);
+    const cause = rootCauseFor?.(id);
+    if (cause) joinBy(causeOwner, cause, id);
+  }
+
+  const groups = new Map();
+  for (const id of ids) {
+    const root = uf.find(id);
+    if (!groups.has(root)) groups.set(root, []);
+    groups.get(root).push(id);
+  }
+  return [...groups.values()];
 }
 
 export function buildTriagePlan(issues, proposals = [], repoPath = "") {
@@ -184,7 +272,7 @@ export function buildTriagePlan(issues, proposals = [], repoPath = "") {
   const blockersOf = new Map(actionableIds.map((id) => [id, []]));
 
   for (const iss of actionable) {
-    for (const bid of iss.blocking_ids || []) {
+    for (const bid of new Set(iss.blocking_ids || [])) {
       if (actionableMap.has(bid) && bid !== iss.id) {
         dependents.get(bid).push(iss.id);
         blockersOf.get(iss.id).push(bid);
@@ -192,38 +280,17 @@ export function buildTriagePlan(issues, proposals = [], repoPath = "") {
     }
   }
 
-  const cycles = findCycles(actionableIds, dependents);
-  const cycleMembers = new Set(cycles.flat());
+  const { cycles, finished } = analyzeDependencies(actionableIds, dependents);
+  const components = cycles.length > 0
+    ? findComponents(finished, blockersOf)
+    : actionableIds.map((id) => [id]);
+  const rawBugWaves = layerComponents(components, dependents);
 
   const directUnblocks = new Map();
   const transitiveUnblocks = new Map();
   for (const id of actionableIds) {
     directUnblocks.set(id, (dependents.get(id) || []).length);
     transitiveUnblocks.set(id, computeReachable(id, dependents));
-  }
-
-  // Kahn's topological layering over acyclic actionable nodes
-  const acyclicIds = actionableIds.filter((id) => !cycleMembers.has(id));
-  const inDegree = new Map(
-    acyclicIds.map((id) => [
-      id,
-      (blockersOf.get(id) || []).filter((b) => !cycleMembers.has(b)).length,
-    ])
-  );
-
-  const rawBugWaves = [];
-  let frontier = acyclicIds.filter((id) => inDegree.get(id) === 0).sort();
-  while (frontier.length > 0) {
-    rawBugWaves.push(frontier);
-    const next = [];
-    for (const u of frontier) {
-      for (const v of dependents.get(u) || []) {
-        if (cycleMembers.has(v)) continue;
-        inDegree.set(v, inDegree.get(v) - 1);
-        if (inDegree.get(v) === 0) next.push(v);
-      }
-    }
-    frontier = next.sort();
   }
 
   const normalizedIssueFiles = new Map();
@@ -236,31 +303,13 @@ export function buildTriagePlan(issues, proposals = [], repoPath = "") {
 
   let batchCounter = 0;
   function batchWaveItems(ids, isCycleWave = false) {
-    const uf = makeUnionFind(ids);
-    for (let i = 0; i < ids.length; i += 1) {
-      for (let j = i + 1; j < ids.length; j += 1) {
-        const a = ids[i];
-        const b = ids[j];
-        const filesA = new Set(normalizedIssueFiles.get(a));
-        const sharesFile = normalizedIssueFiles.get(b).some((f) => filesA.has(f));
-        const rcA = normalizeRootCause(actionableMap.get(a).root_cause);
-        const rcB = normalizeRootCause(actionableMap.get(b).root_cause);
-        const sharesRoot = rcA.length > 0 && rcA === rcB;
-        if (sharesFile || sharesRoot || isCycleWave) {
-          uf.union(a, b);
-        }
-      }
-    }
-    const groups = new Map();
-    for (const id of ids) {
-      const root = uf.find(id);
-      if (!groups.has(root)) groups.set(root, []);
-      groups.get(root).push(id);
-    }
-
+    const groups = isCycleWave ? [ids] : groupRelatedItems(
+      ids,
+      (id) => normalizedIssueFiles.get(id),
+      (id) => normalizeRootCause(actionableMap.get(id).root_cause)
+    );
     const batches = [];
-    for (const memberIds of groups.values()) {
-      memberIds.sort();
+    for (const memberIds of groups) {
       const files = new Set();
       const sevs = [];
       let dUnblock = 0;
@@ -278,7 +327,7 @@ export function buildTriagePlan(issues, proposals = [], repoPath = "") {
       const extraIds = memberIds.length > 1 ? ` (plus ${memberIds.slice(1).join(", ")})` : "";
       const rationaleParts = [];
       if (isCycleWave) rationaleParts.push("Breaks dependency cycle in blocking_ids");
-      if (memberIds.length > 1) rationaleParts.push("Batched due to shared files or shared root cause");
+      if (memberIds.length > 1 && !isCycleWave) rationaleParts.push("Batched due to shared files or shared root cause");
       if (tUnblock > 0) rationaleParts.push(`Unblocks ${tUnblock} downstream issue(s)`);
       if (rationaleParts.length === 0) rationaleParts.push("Independent actionable issue at current frontier");
 
@@ -313,9 +362,9 @@ export function buildTriagePlan(issues, proposals = [], repoPath = "") {
   const fileWaveMap = new Map(); // normalized file -> highest bug wave index (1-based)
   let highestP0P1Wave = 0;
 
-  rawBugWaves.forEach((ids, idx) => {
+  rawBugWaves.forEach(({ ids, isCycle }, idx) => {
     const waveNum = idx + 1;
-    const batches = batchWaveItems(ids, false);
+    const batches = batchWaveItems(ids, isCycle);
     for (const b of batches) {
       for (const f of b.shared_files) {
         fileWaveMap.set(f, Math.max(fileWaveMap.get(f) || 0, waveNum));
@@ -330,21 +379,6 @@ export function buildTriagePlan(issues, proposals = [], repoPath = "") {
       batches,
     });
   });
-
-  if (cycleMembers.size > 0) {
-    const waveNum = waves.length + 1;
-    const batches = batchWaveItems([...cycleMembers].sort(), true);
-    for (const b of batches) {
-      for (const f of b.shared_files) {
-        fileWaveMap.set(f, Math.max(fileWaveMap.get(f) || 0, waveNum));
-      }
-    }
-    waves.push({
-      wave: waveNum,
-      parallel_safe: false,
-      batches,
-    });
-  }
 
   // Schedule approved improvements after overlapping bugs
   if (proposals.length > 0) {
@@ -366,25 +400,9 @@ export function buildTriagePlan(issues, proposals = [], repoPath = "") {
       const propsHere = propBuckets.get(targetWave);
       const ids = propsHere.map((p) => p.id).sort();
       const propMap = new Map(propsHere.map((p) => [p.id, p]));
-      const uf = makeUnionFind(ids);
-      for (let i = 0; i < ids.length; i += 1) {
-        for (let j = i + 1; j < ids.length; j += 1) {
-          const filesA = new Set(propMap.get(ids[i]).target_files);
-          if (propMap.get(ids[j]).target_files.some((f) => filesA.has(f))) {
-            uf.union(ids[i], ids[j]);
-          }
-        }
-      }
-      const groups = new Map();
-      for (const id of ids) {
-        const r = uf.find(id);
-        if (!groups.has(r)) groups.set(r, []);
-        groups.get(r).push(id);
-      }
-
+      const groups = groupRelatedItems(ids, (id) => propMap.get(id).target_files);
       const impBatches = [];
-      for (const gIds of groups.values()) {
-        gIds.sort();
+      for (const gIds of groups) {
         const files = new Set();
         const overlapNotes = [];
         for (const gid of gIds) {
@@ -415,13 +433,13 @@ export function buildTriagePlan(issues, proposals = [], repoPath = "") {
       // If targetWave corresponds to an existing bug wave, insert/merge safely?
       // Better: keep improvement batches in their wave slot if <= waves.length ONLY when file-disjoint,
       // otherwise append a dedicated wave; sequential wave numbering is applied right after.
-      const existingWave = waves.find((w) => w.wave === targetWave);
+      const existingWave = waves[targetWave - 1];
       if (existingWave) {
         const usedBugFiles = new Set(existingWave.batches.flatMap((b) => b.shared_files));
         const hasCollision = impBatches.some((b) =>
           b.shared_files.some((f) => usedBugFiles.has(f))
         );
-        if (!hasCollision) {
+        if (!hasCollision && !rawBugWaves[targetWave - 1]?.isCycle) {
           existingWave.batches.push(...impBatches);
           existingWave.parallel_safe = existingWave.batches.length > 1;
         } else {
@@ -487,7 +505,7 @@ export function renderTriageMarkdown(plan, issues) {
   for (const iss of issues) {
     const safeTitle = `${iss.id} (${iss.severity} ${iss.status})`.replace(/"/g, "'");
     lines.push(`  ${iss.id}["${safeTitle}"]`);
-    for (const bid of iss.blocking_ids || []) {
+    for (const bid of new Set(iss.blocking_ids || [])) {
       if (issueIds.has(bid)) {
         lines.push(`  ${bid} --> ${iss.id}`);
       }
@@ -530,10 +548,10 @@ function parseArgs(argv) {
   const opts = { format: "json", issues: "-" };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
-    if (a === "--issues") opts.issues = argv[++i];
-    else if (a === "--roadmap") opts.roadmap = argv[++i];
-    else if (a === "--repo") opts.repo = argv[++i];
-    else if (a === "--format") opts.format = argv[++i];
+    if (a === "--issues") opts.issues = flagValue(argv, i++);
+    else if (a === "--roadmap") opts.roadmap = flagValue(argv, i++);
+    else if (a === "--repo") opts.repo = flagValue(argv, i++);
+    else if (a === "--format") opts.format = flagValue(argv, i++);
     else if (a === "--help" || a === "-h") opts.help = true;
     else throw new Error(`Unknown flag: ${a}`);
   }
@@ -576,6 +594,6 @@ function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMain(import.meta.url)) {
   main();
 }

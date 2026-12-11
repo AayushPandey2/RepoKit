@@ -123,12 +123,13 @@ No production code is modified during the audit.
 
 RepoKit uses standard Markdown skill definitions and YAML frontmatter rather than host-specific tool syntax.
 
-Its installer supports four user-level discovery roots.
+Its installer supports five user-level discovery roots.
 
 | Target | Discovery Directory | Typical Host |
 | --- | --- | --- |
 | `agents` | `~/.agents/skills` | Compatible cross-agent hosts |
 | `claude` | `~/.claude/skills` | Claude Code |
+| `codex` | `~/.codex/skills` | Codex CLI |
 | `gemini` | `~/.gemini/skills` | Gemini CLI |
 | `github` | `~/.github/skills` | Compatible GitHub Copilot environments |
 
@@ -146,7 +147,7 @@ When independent subagents are available, RepoKit uses them for specialist inves
 | Operation | Command |
 | --- | --- |
 | Install to default discovery root | `npm run skill:install` |
-| Install to all four roots | `npm run skill:install:all` |
+| Install to all five roots | `npm run skill:install:all` |
 | Preview installation | `npm run skill:dry-run` |
 | Preview installation to all roots | `npm run skill:dry-run -- --target all` |
 | Install to a single host | `npm run skill:install -- --target claude` |

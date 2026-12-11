@@ -3,7 +3,8 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
+import { flagValue, isMain } from "./cli-utils.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -48,7 +49,7 @@ function resolveTargets(targetArg, homeDir) {
   const t = targetArg || "agents";
   const keys = t === "all" ? Object.keys(TARGET_DIRS) : [t];
   return keys.map((k) => {
-    if (!(k in TARGET_DIRS)) {
+    if (!Object.hasOwn(TARGET_DIRS, k)) {
       throw new Error(`Unknown target "${k}". Expected agents, claude, codex, gemini, github, or all.`);
     }
     return { key: k, root: path.join(homeDir, TARGET_DIRS[k]) };
@@ -278,9 +279,10 @@ function parseArgs(argv) {
   const opts = { subcmd, target: "agents", mode: "symlink", dryRun: false, json: false, home: os.homedir() };
   for (let i = 0; i < rest.length; i += 1) {
     const a = rest[i];
-    if (a === "--target") opts.target = rest[++i];
-    else if (a === "--mode") opts.mode = rest[++i];
-    else if (a === "--home") opts.home = path.resolve(rest[++i]);
+    if (a === "--target" || a === "--mode" || a === "--home") {
+      const value = flagValue(rest, i++);
+      opts[a.slice(2)] = a === "--home" ? path.resolve(value) : value;
+    }
     else if (a === "--dry-run") opts.dryRun = true;
     else if (a === "--json") opts.json = true;
     else if (a === "--help" || a === "-h") opts.help = true;
@@ -346,6 +348,6 @@ function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMain(import.meta.url)) {
   main();
 }

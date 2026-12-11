@@ -1,10 +1,16 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { runInstall } from "../scripts/cli.mjs";
+import { computeWorkingTreeHashes } from "../scripts/isolate-repo.mjs";
+import { buildTriagePlan } from "../scripts/triage-graph.mjs";
+import { validateOutput } from "../scripts/validate-outputs.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const VALIDATE_SCRIPT = path.join(REPO_ROOT, "scripts/validate-outputs.mjs");
@@ -15,9 +21,9 @@ const CLI_SCRIPT = path.join(REPO_ROOT, "scripts/cli.mjs");
 let passed = 0;
 let failed = 0;
 
-function check(name, fn) {
+async function check(name, fn) {
   try {
-    fn();
+    await fn();
     passed += 1;
     console.log(`  PASS: ${name}`);
   } catch (err) {
@@ -79,7 +85,7 @@ function makeScoringTable(weights, scores = null) {
 // =========================================================================
 console.log("\n[Layer 1] Structural & Contract Checks");
 
-check("package.json exists with zero dependencies", () => {
+await check("package.json exists with zero dependencies", () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
   assert.equal(pkg.name, "repokit");
   assert.equal(pkg.type, "module");
@@ -87,9 +93,15 @@ check("package.json exists with zero dependencies", () => {
   assert.equal(pkg.devDependencies, undefined);
 });
 
-check(".skills.json manifest parity with commands/ and skills/", () => {
+await check(".skills.json entries and discovery roots match commands, wrappers, and README", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, ".skills.json"), "utf8"));
   assert.equal(manifest.entrypoint, "SKILL.md");
+  const readme = fs.readFileSync(path.join(REPO_ROOT, "README.md"), "utf8");
+  const targets = [...readme.matchAll(/^\| `(\w+)` \| `~\/([^`]+)` \|/gm)];
+  assert.deepEqual(targets.map((match) => match[2]).sort(), [...manifest.discovery_roots].sort());
+  for (const [, target, root] of targets) {
+    assert.equal(root, `.${target}/skills`);
+  }
   const expectedCmds = [
     "repokit-analyze",
     "repokit-fix",
@@ -109,7 +121,7 @@ check(".skills.json manifest parity with commands/ and skills/", () => {
   }
 });
 
-check("YAML frontmatter valid across SKILL.md, 7 commands, and 7 wrappers", () => {
+await check("YAML frontmatter valid across SKILL.md, 7 commands, and 7 wrappers", () => {
   const rootFm = parseFrontmatter(path.join(REPO_ROOT, "SKILL.md"));
   assert.equal(rootFm.name, "repokit");
   const cmds = [
@@ -131,8 +143,9 @@ check("YAML frontmatter valid across SKILL.md, 7 commands, and 7 wrappers", () =
   }
 });
 
-check("All relative Markdown links resolve across SKILL.md, commands/, references/, and skills/", () => {
+await check("All relative Markdown links resolve across README.md, SKILL.md, commands/, references/, and skills/", () => {
   const mdFiles = [
+    "README.md",
     "SKILL.md",
     ...fs.readdirSync(path.join(REPO_ROOT, "commands")).map((f) => path.join("commands", f)),
     ...fs.readdirSync(path.join(REPO_ROOT, "references")).map((f) => path.join("references", f)),
@@ -153,7 +166,7 @@ check("All relative Markdown links resolve across SKILL.md, commands/, reference
   }
 });
 
-check("All 3 JSON schemas and 6 reference modules exist and parse cleanly", () => {
+await check("All 3 JSON schemas and 6 reference modules exist and parse cleanly", () => {
   for (const s of [
     "issue-registry.schema.json",
     "triage-queue.schema.json",
@@ -177,7 +190,7 @@ check("All 3 JSON schemas and 6 reference modules exist and parse cleanly", () =
   }
 });
 
-check("Default Mode (2-3 iters) in commands/ and Deep Mode (12/12/10/6) in references/ with 100% weights", () => {
+await check("Default Mode (2-3 iters) in commands/ and Deep Mode (12/12/10/6) in references/ with 100% weights", () => {
   const specs = [
     ["commands/repokit-analyze.md", "references/deep-analyze.md", 3, 12],
     ["commands/repokit-fix.md", "references/deep-fix.md", 3, 12],
@@ -219,7 +232,7 @@ check("Default Mode (2-3 iters) in commands/ and Deep Mode (12/12/10/6) in refer
 // =========================================================================
 console.log("\n[Layer 2] Real Integration & Adversarial Script Tests");
 
-check("validate-outputs.mjs: valid issue-registry passes; hostile cases fail", () => {
+await check("validate-outputs.mjs: valid issue-registry passes; hostile cases fail", () => {
   const validReg = [
     {
       id: "ISSUE-1",
@@ -272,7 +285,7 @@ check("validate-outputs.mjs: valid issue-registry passes; hostile cases fail", (
   assert.equal(runNode(VALIDATE_SCRIPT, ["--type", "issue-registry"], JSON.stringify(bad5)).status, 1);
 });
 
-check("validate-outputs.mjs: valid & hostile checkpoint checks (default, deep, custom)", () => {
+await check("validate-outputs.mjs: valid & hostile checkpoint checks (default, deep, custom)", () => {
   const validDeepCp = {
     schema_version: "1.0",
     command: "repokit-analyze",
@@ -307,9 +320,29 @@ check("validate-outputs.mjs: valid & hostile checkpoint checks (default, deep, c
   const badMaxCp = structuredClone(validDeepCp);
   badMaxCp.total_iterations = 15;
   assert.equal(runNode(VALIDATE_SCRIPT, ["--type", "checkpoint"], JSON.stringify(badMaxCp)).status, 1);
+  const malformed = {
+    command: "constructor",
+    repo_commit_hash: null,
+    baseline_metrics: [],
+    tracked_items: {},
+    open_hypotheses: [1],
+    environment_limits: "unavailable",
+    created_at: "",
+    unexpected_prop: true,
+  };
+  const result = validateOutput("checkpoint", JSON.stringify({ ...validDeepCp, ...malformed }));
+  assert.equal(result.ok, false);
+  for (const field of Object.keys(malformed)) {
+    assert.ok(result.errors.some((error) => error.includes(field)), `Missing error for ${field}`);
+  }
+  const unsupported = validateOutput("checkpoint", JSON.stringify({ ...validDeepCp, command: ["repokit-pr"] }));
+  assert.equal(unsupported.ok, false);
+  const badNext = validateOutput("checkpoint", JSON.stringify({ ...validDeepCp, next_iteration: 14 }));
+  assert.ok(badNext.errors.some((error) => error.includes("next_iteration")));
+
 });
 
-check("validate-outputs.mjs: default (2-3), deep (12/10/6), custom --iterations, math, and status gates", () => {
+await check("validate-outputs.mjs: default (2-3), deep (12/10/6), custom --iterations, math, and status gates", () => {
   // Default depth (3 for audit/bug/improve, 2 for pr)
   const validDefaultAudit = makeMarkdownIterations(3, makeScoringTable([50, 50], [80, 90]));
   assert.equal(runNode(VALIDATE_SCRIPT, ["--type", "audit-report"], validDefaultAudit).status, 0);
@@ -377,6 +410,14 @@ check("validate-outputs.mjs: default (2-3), deep (12/10/6), custom --iterations,
   const twoSelected = validBug.replace("- Status: VIABLE", "- Status: SELECTED");
   assert.equal(runNode(VALIDATE_SCRIPT, ["--type", "bug-report"], twoSelected).status, 1);
 
+  const failedCorrectness = validBug.replace("Correctness: PASS", "Correctness: FAIL");
+  assert.match(validateOutput("bug-report", failedCorrectness).errors.join("\n"), /failed correctness gate/);
+
+  for (const score of [-1, 101]) {
+    const badScore = makeMarkdownIterations(3, makeScoringTable([100], [score]));
+    assert.match(validateOutput("audit-report", badScore).errors.join("\n"), /out of \[0, 100\] range/);
+  }
+
   // improve-report (3 default / 10 deep) APPROVED proposal < 70 fails
   const badImprove = makeMarkdownIterations(
     3,
@@ -403,7 +444,27 @@ check("validate-outputs.mjs: default (2-3), deep (12/10/6), custom --iterations,
   assert.equal(runNode(VALIDATE_SCRIPT, ["--type", "audit-report"], bloatedReport).status, 1);
 });
 
-check("triage-graph.mjs: waves, batching, cycles, unified roadmap ordering, and schema check", () => {
+await check("validate-outputs.mjs: fenced examples cannot provide iteration headings or scoring rows", () => {
+  const validTable = makeScoringTable([100], [80]);
+  const report = makeMarkdownIterations(3, validTable);
+  const invalidTable = makeScoringTable([65], [80]);
+  for (const [opening, closing, short] of [["````md", "````", "```"], ["~~~~ md", "~~~~~", "~~~"]]) {
+    const fencedTable = `${opening}\n${short}\n${closing} with text\n${invalidTable}${closing}\n`;
+    assert.equal(validateOutput("audit-report", `${fencedTable}${report}`).ok, true);
+    const fakeIterations = makeMarkdownIterations(3).replace(/^[\s\S]*?(?=### Iteration 2)/, "");
+    const fencedIterations = makeMarkdownIterations(1, `${opening}\n${fakeIterations}${closing}\n\n${validTable}`);
+    const errors = validateOutput("audit-report", fencedIterations).errors.join("\n");
+    assert.match(errors, /Missing mandatory section: Iteration 2/);
+    assert.match(errors, /Missing mandatory section: Iteration 3/);
+  }
+  const missingTable = makeMarkdownIterations(3, `~~~\n${validTable}`);
+  assert.match(validateOutput("audit-report", missingTable).errors.join("\n"), /missing weighted scoring table/);
+  const badTableAfterFence = `~~~\nexample\n~~~\n${makeMarkdownIterations(3, invalidTable)}`;
+  const tableIndex = badTableAfterFence.split("\n").findIndex((line) => line.startsWith("| Evaluation"));
+  assert.match(validateOutput("audit-report", badTableAfterFence).errors.join("\n"), new RegExp(`near line ${tableIndex + 1}:`));
+});
+
+await check("triage-graph.mjs: waves, batching, severity, duplicate blockers, and roadmap ordering", () => {
   const issues = [
     {
       id: "ISSUE-A",
@@ -426,7 +487,7 @@ check("triage-graph.mjs: waves, batching, cycles, unified roadmap ordering, and 
       reproduction_command: "node test/b.js",
     },
     {
-      id: "ISSUE-C",
+      id: "ISSUE-0",
       title: "Cache bug independent file",
       severity: "P1",
       status: "CONFIRMED",
@@ -442,8 +503,18 @@ check("triage-graph.mjs: waves, batching, cycles, unified roadmap ordering, and 
       status: "CONFIRMED",
       affected_files: ["src/serialize.js:4"],
       root_cause: "Expects valid AST",
-      blocking_ids: ["ISSUE-A"],
+      blocking_ids: ["ISSUE-A", "ISSUE-A"],
       reproduction_command: "node test/d.js",
+    },
+    {
+      id: "ISSUE-F",
+      title: "Downstream view blocked by the cache bug",
+      severity: "P3",
+      status: "CONFIRMED",
+      affected_files: ["src/view.js"],
+      root_cause: "Expects fresh value",
+      blocking_ids: ["ISSUE-0"],
+      reproduction_command: "node test/f.js",
     },
     {
       id: "ISSUE-E",
@@ -490,11 +561,13 @@ check("triage-graph.mjs: waves, batching, cycles, unified roadmap ordering, and 
     const valRes = runNode(VALIDATE_SCRIPT, ["--type", "triage-queue"], res.stdout);
     assert.equal(valRes.status, 0, valRes.stderr);
 
-    // Wave 1 should batch ISSUE-A + ISSUE-B (shared src/parser.js) and keep ISSUE-C separate -> parallel_safe true
+    // Wave 1 should batch the parser issues and keep the independent cache issue separate.
     assert.equal(queue.waves[0].parallel_safe, true);
     const parserBatch = queue.waves[0].batches.find((b) => b.item_ids.includes("ISSUE-A"));
     assert.ok(parserBatch.item_ids.includes("ISSUE-B"), "ISSUE-A and ISSUE-B should batch on shared file");
+    assert.equal(parserBatch.direct_unblocks, 1);
     assert.equal(parserBatch.transitive_unblocks, 1);
+    assert.deepEqual(queue.waves[0].batches.map((batch) => batch.max_severity), ["P0", "P1"]);
 
     // Wave 2 has ISSUE-D (blocked by A)
     const waveD = queue.waves.find((w) => w.batches.some((b) => b.item_ids.includes("ISSUE-D")));
@@ -515,7 +588,59 @@ check("triage-graph.mjs: waves, batching, cycles, unified roadmap ordering, and 
   }
 });
 
-check("isolate-repo.mjs: clean clone, push-disable, verify-clean, tamper fail, dirty copy, cleanup", () => {
+await check("triage-graph.mjs: cyclic components respect incoming and outgoing dependencies", () => {
+  const makeIssue = (id, blocking_ids) => ({
+    id, blocking_ids, severity: "P2", status: "CONFIRMED", affected_files: [`${id}.js`],
+  });
+  const queue = buildTriagePlan([
+    makeIssue("ISSUE-DOWNSTREAM", ["ISSUE-C"]),
+    makeIssue("ISSUE-A", ["ISSUE-B", "ISSUE-UPSTREAM"]),
+    makeIssue("ISSUE-B", ["ISSUE-A"]),
+    makeIssue("ISSUE-C", ["ISSUE-D", "ISSUE-B"]),
+    makeIssue("ISSUE-D", ["ISSUE-C"]),
+    makeIssue("ISSUE-UPSTREAM", []),
+  ]);
+  assert.equal(queue.summary.cycles_detected, 2);
+  assert.deepEqual(queue.waves.map((wave) => wave.batches.map((batch) => batch.item_ids)), [
+    [["ISSUE-UPSTREAM"]],
+    [["ISSUE-A", "ISSUE-B"]],
+    [["ISSUE-C", "ISSUE-D"]],
+    [["ISSUE-DOWNSTREAM"]],
+  ]);
+  assert.equal(queue.waves[1].parallel_safe, false);
+  assert.equal(queue.waves[2].parallel_safe, false);
+  assert.equal(validateOutput("triage-queue", JSON.stringify(queue)).ok, true);
+});
+
+await check("validate-outputs.mjs: triage queue rejects extra fields and inconsistent counts", () => {
+  const queue = buildTriagePlan([{ id: "ISSUE-A", severity: "P2", status: "CONFIRMED" }]);
+  queue.unexpected_prop = true;
+  queue.summary.actionable_issues = 2;
+  queue.summary.cycles_detected = 5;
+  queue.summary.wave_count = 0;
+  queue.summary.extra_summary = true;
+  queue.excluded.extra_excluded = true;
+  queue.excluded.blocked = [null];
+  queue.cycles.push(["ISSUE-A", ""]);
+  const [wave] = queue.waves;
+  wave.extra_wave = true;
+  wave.batches.push(null);
+  wave.batches[0].extra_batch = true;
+  wave.batches[0].transitive_unblocks = -1;
+  wave.batches[0].shared_files = [1];
+
+  const result = validateOutput("triage-queue", JSON.stringify(queue));
+  assert.equal(result.ok, false);
+  for (const field of [
+    "unexpected_prop", "actionable_issues", "cycles_detected", "wave_count", "extra_summary",
+    "extra_excluded", "blocked[0]", "cycles[0][1]", "extra_wave", "batches[1]",
+    "extra_batch", "transitive_unblocks", "shared_files[0]",
+  ]) {
+    assert.ok(result.errors.some((error) => error.includes(field)), `Missing error for ${field}`);
+  }
+});
+
+await check("isolate-repo.mjs: clean clone, push-disable, verify-clean, tamper fail, dirty copy, cleanup", () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "repokit-iso-test-"));
   const repoDir = path.join(tmpRoot, "prod-repo");
   const runId = `test-run-${process.pid}-${Date.now()}`;
@@ -537,6 +662,21 @@ check("isolate-repo.mjs: clean clone, push-disable, verify-clean, tamper fail, d
     const c1Info = JSON.parse(c1.stdout);
     assert.equal(c1Info.strategy_used, "clone");
     assert.equal(c1Info.push_disabled, true);
+
+    // Exercise rollback after clone succeeds but checkout fails.
+    const stateFile = path.join(c1Info.path, "..", "..", "state.json");
+    const originalState = fs.readFileSync(stateFile, "utf8");
+    const invalidState = JSON.parse(originalState);
+    invalidState.baseline.head = "0".repeat(invalidState.baseline.head.length);
+    fs.writeFileSync(stateFile, JSON.stringify(invalidState));
+    const retryArgs = ["create", "--run", runId, "--slot", "retry"];
+    const failedCheckout = runNode(ISOLATE_SCRIPT, retryArgs);
+    assert.equal(failedCheckout.status, 2);
+    assert.match(failedCheckout.stderr, /git checkout --detach failed/);
+    assert.equal(fs.existsSync(path.join(path.dirname(c1Info.path), "retry")), false);
+    fs.writeFileSync(stateFile, originalState);
+    const retry = runNode(ISOLATE_SCRIPT, retryArgs);
+    assert.equal(retry.status, 0, retry.stderr);
 
     // Verify sandbox preserves git log & disabled pushurl while prod remote is untouched
     const sbLog = git(c1Info.path, "log", "--oneline");
@@ -619,7 +759,115 @@ check("isolate-repo.mjs: clean clone, push-disable, verify-clean, tamper fail, d
   }
 });
 
-check("cli.mjs: dry-run, symlink/copy install, doctor, update, and uninstall in sandboxed HOME", () => {
+await check("isolate-repo.mjs: parallel creates persist each slot and reserve duplicate names", async () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "repokit-parallel-test-"));
+  const runId = `test-${randomUUID()}`;
+  const exec = promisify(execFile);
+  const create = (slot) => exec(process.execPath, [
+    ISOLATE_SCRIPT, "create", "--repo", temp, "--run", runId, "--slot", slot,
+  ]);
+  try {
+    fs.writeFileSync(path.join(temp, "file.txt"), "sandbox fixture\n");
+    const slots = ["one", "two", "three", "four", "five"];
+    const concurrent = await Promise.allSettled(slots.map(create));
+    for (const result of concurrent) {
+      assert.equal(result.status, "fulfilled", result.reason?.message);
+    }
+    const duplicates = await Promise.allSettled([create("duplicate"), create("duplicate")]);
+    assert.equal(duplicates.filter((result) => result.status === "fulfilled").length, 1);
+    const rejected = duplicates.find((result) => result.status === "rejected");
+    assert.match(rejected.reason.stderr, /already exists/);
+
+    const data = runNode(ISOLATE_SCRIPT, ["list", "--run", runId]);
+    assert.equal(data.status, 0, data.stderr);
+    const [state] = JSON.parse(data.stdout);
+    const expected = [...slots, "duplicate"].sort();
+    assert.deepEqual(Object.keys(state.slots).sort(), expected);
+    const stateFile = path.join(state.slots.one.path, "..", "..", "state.json");
+    assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(stateFile, "utf8")).slots).sort(), expected);
+    assert.equal(fs.readFileSync(path.join(state.slots.duplicate.path, "file.txt"), "utf8"), "sandbox fixture\n");
+
+    const log = runNode(ISOLATE_SCRIPT, [
+      "run-log", "--run", runId, "--slot", "one", "--label", "missing", "--", path.join(temp, "missing-tool"),
+    ]);
+    assert.equal(log.status, 0, log.stderr);
+    const result = JSON.parse(log.stdout);
+    assert.equal(result.ok, false);
+    assert.equal(result.exit_code, 1);
+    assert.match(result.excerpt, /Spawn error: .*ENOENT/);
+    assert.match(fs.readFileSync(result.log_path, "utf8"), /Spawn error: .*ENOENT/);
+
+    const invalidName = runNode(ISOLATE_SCRIPT, ["list", "--run", "invalid run name"]);
+    assert.equal(invalidName.status, 2);
+    assert.match(invalidName.stderr, /Invalid run ID/);
+
+    const checkpoint = JSON.stringify({ repo_path: temp, repo_commit_hash: "", repo_dirty: false });
+    const drift = runNode(ISOLATE_SCRIPT, ["check-drift", "--checkpoint", "-"], checkpoint);
+    assert.equal(drift.status, 0, drift.stderr);
+    assert.equal(JSON.parse(drift.stdout).drifted, false);
+  } finally {
+    runNode(ISOLATE_SCRIPT, ["cleanup", "--run", runId]);
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+await check("isolate-repo.mjs: tree digest preserves file and symlink hashing", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "repokit-hash-test-"));
+  try {
+    const contents = Buffer.alloc(65537, 0x61);
+    const target = "missing-target";
+    fs.writeFileSync(path.join(temp, "data"), contents);
+    fs.symlinkSync(target, path.join(temp, "link"));
+    fs.mkdirSync(path.join(temp, ".git"));
+    fs.writeFileSync(path.join(temp, ".git", "ignored"), "ignored");
+
+    const expected = {
+      data: createHash("sha256").update("FILE:").update(contents).digest("hex"),
+      link: createHash("sha256").update("SYMLINK:").update(target).digest("hex"),
+    };
+    const tree = createHash("sha256");
+    for (const [name, hash] of Object.entries(expected)) tree.update(`${name}\0${hash}\n`);
+    assert.deepEqual(computeWorkingTreeHashes(temp), { file_hashes: expected, tree_sha256: tree.digest("hex") });
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+await check("command entrypoints run through symlinks and diagnose missing flag values", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "repokit-entrypoint-test-"));
+  try {
+    const bin = path.join(temp, "repokit");
+    fs.symlinkSync(CLI_SCRIPT, bin);
+    const doctor = runNode(bin, ["doctor", "--home", temp]);
+    assert.equal(doctor.status, 0, doctor.stderr);
+    assert.match(doctor.stdout, /DOCTOR PASS/);
+    for (const script of [ISOLATE_SCRIPT, TRIAGE_SCRIPT, VALIDATE_SCRIPT]) {
+      const link = path.join(temp, path.basename(script));
+      fs.symlinkSync(script, link);
+      const help = runNode(link, ["--help"]);
+      assert.equal(help.status, 0, help.stderr);
+      assert.match(help.stdout, /Usage:/);
+    }
+    const cases = [
+      [CLI_SCRIPT, ["install", "--dry-run", "--target"], "--target"],
+      [CLI_SCRIPT, ["install", "--home", "--dry-run"], "--home"],
+      [ISOLATE_SCRIPT, ["list", "--run"], "--run"],
+      [TRIAGE_SCRIPT, ["--issues", "--format", "json"], "--issues"],
+      [VALIDATE_SCRIPT, ["--type", "checkpoint", "--input"], "--input"],
+    ];
+    for (const [script, args, flag] of cases) {
+      const result = runNode(script, args);
+      assert.equal(result.status, 2, result.stdout + result.stderr);
+      assert.match(result.stderr, new RegExp(`Flag ${flag} requires a value`));
+    }
+    assert.equal(runNode(TRIAGE_SCRIPT, ["--issues", "-"], "[]").status, 0);
+    assert.equal(runNode(VALIDATE_SCRIPT, ["--type", "issue-registry", "--input", "-"], "[]").status, 0);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+await check("cli.mjs: dry-run, symlink/copy install, doctor, update, and uninstall in sandboxed HOME", () => {
   const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "repokit-cli-test-"));
   try {
     const dry = runNode(CLI_SCRIPT, ["install", "--target", "all", "--dry-run", "--home", fakeHome]);
@@ -628,6 +876,8 @@ check("cli.mjs: dry-run, symlink/copy install, doctor, update, and uninstall in 
 
     const instAll = runNode(CLI_SCRIPT, ["install", "--target", "all", "--mode", "symlink", "--home", fakeHome]);
     assert.equal(instAll.status, 0, instAll.stderr);
+
+    assert.ok(fs.existsSync(path.join(fakeHome, ".codex", "skills", "repokit", "SKILL.md")));
 
     const docAll = runNode(CLI_SCRIPT, ["doctor", "--target", "all", "--home", fakeHome]);
     assert.equal(docAll.status, 0, docAll.stdout + docAll.stderr);
@@ -638,6 +888,9 @@ check("cli.mjs: dry-run, symlink/copy install, doctor, update, and uninstall in 
       fs.existsSync(path.join(fakeHome, ".agents/skills/repokit/references/report-templates.md")),
       "copy mode must include references/"
     );
+
+    const copiedBin = path.join(fakeHome, ".agents", "skills", "repokit", "scripts", "cli.mjs");
+    assert.equal(fs.statSync(copiedBin).mode & 0o111, fs.statSync(CLI_SCRIPT).mode & 0o111);
 
     const docCopy = runNode(CLI_SCRIPT, ["doctor", "--target", "agents", "--home", fakeHome]);
     assert.equal(docCopy.status, 0, docCopy.stdout + docCopy.stderr);
@@ -651,12 +904,30 @@ check("cli.mjs: dry-run, symlink/copy install, doctor, update, and uninstall in 
   }
 });
 
+await check("cli.mjs: copy install restores execute bits when file copying omits them", () => {
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "repokit-copy-mode-test-"));
+  const copyFile = fs.copyFileSync;
+  try {
+    // Exercise mode restoration even on filesystems where copyFileSync already copies permissions.
+    fs.copyFileSync = (source, destination) => {
+      copyFile(source, destination);
+      fs.chmodSync(destination, fs.statSync(destination).mode & 0o666);
+    };
+    runInstall({ home: fakeHome, mode: "copy" });
+    const copiedBin = path.join(fakeHome, ".agents", "skills", "repokit", "scripts", "cli.mjs");
+    assert.equal(fs.statSync(copiedBin).mode & 0o111, fs.statSync(CLI_SCRIPT).mode & 0o111);
+  } finally {
+    fs.copyFileSync = copyFile;
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
 // =========================================================================
 // LAYER 3: Trigger & Routing Benchmark Evaluation
 // =========================================================================
 console.log("\n[Layer 3] Trigger & Routing Benchmark Evaluation");
 
-check("routing-cases.json covers all 7 commands, explicit chaining, and negative triggers", () => {
+await check("routing-cases.json covers all 7 commands, explicit chaining, and negative triggers", () => {
   const rc = JSON.parse(
     fs.readFileSync(path.join(REPO_ROOT, "evaluations/routing-cases.json"), "utf8")
   );
@@ -679,54 +950,36 @@ check("routing-cases.json covers all 7 commands, explicit chaining, and negative
   assert.ok(negs.length >= 5, "Expected >=5 negative restraint cases");
 });
 
-check("Deterministic lexical/intent router matches every routing case accurately", () => {
-  const rc = JSON.parse(
-    fs.readFileSync(path.join(REPO_ROOT, "evaluations/routing-cases.json"), "utf8")
-  );
-  const cmds = [
-    "repokit-analyze",
-    "repokit-fix",
-    "repokit-improve",
-    "repokit-apply",
-    "repokit-verify",
-    "repokit-pr",
-    "repokit-triage",
-  ];
-  const descriptions = Object.fromEntries(
-    cmds.map((c) => [
-      c,
-      parseFrontmatter(path.join(REPO_ROOT, "skills", c, "SKILL.md")).fm.toLowerCase(),
-    ])
-  );
-  const negativeTaskRe = /\b(typo|rename|explain|format|git status|5-line helper|docstring|bump|regex)\b/i;
+// Require both a workflow action and a domain signal before inferring a command.
+const workflowSignals = {
+  "repokit-analyze": [/\b(?:audit|analy[sz]e|analysis)\b/, /\b(?:repository|repo|all modules|issue registry)\b/],
+  "repokit-fix": [/\b(?:fix|resol(?:ve|ution)|optimi[sz](?:e|ation))\b/, /\b(?:root[- ]cause|implementation guide|competing candidates)\b/],
+  "repokit-improve": [/\b(?:improve|simplify|refactor|evaluate|assess|propose)\b/, /\b(?:anti[- ]bloat|roadmap|prototypes)\b/],
+  "repokit-apply": [/\bapply\b/, /\b(?:implementation[- ]guide|improvement[- ]roadmap|dedicated branch)\b/],
+  "repokit-verify": [/\bverif(?:y|ication)\b/, /\b(?:post[- ]fix|differential|reproduction)\b/],
+  "repokit-pr": [/\b(?:audit|review)\b/, /\b(?:pull request|pre[- ]merge|pr diff)\b/],
+  "repokit-triage": [/\b(?:triage|remediation|prioriti[sz]e)\b/, /\b(?:dependency[- ]ordered|blocking issues|wave plan)\b/],
+};
 
-  for (const tc of rc.cases) {
-    if (tc.expected_command === null) {
-      assert.match(tc.prompt, negativeTaskRe, `${tc.id}: unexpected negative prompt`);
-      continue;
-    }
-    const slashM = tc.prompt.match(/\/(repokit-[a-z]+)/);
-    let predicted = slashM ? slashM[1] : null;
-    if (!predicted) {
-      const promptTokens = tc.prompt.toLowerCase().split(/[^a-z0-9-]+/).filter((t) => t.length >= 3);
-      let bestScore = -1;
-      for (const c of cmds) {
-        const desc = descriptions[c];
-        let score = 0;
-        for (const tok of promptTokens) {
-          if (desc.includes(tok)) score += 1;
-        }
-        if (score > bestScore) {
-          bestScore = score;
-          predicted = c;
-        }
-      }
-    }
-    assert.equal(
-      predicted,
-      tc.expected_command,
-      `${tc.id}: routed to ${predicted}, expected ${tc.expected_command}`
-    );
+function routePrompt(prompt) {
+  const explicit = [...prompt.matchAll(/\/(repokit-[a-z]+)\b/ig)]
+    .map((match) => match[1].toLowerCase())
+    .filter((command) => Object.hasOwn(workflowSignals, command));
+  if (explicit.length > 0) return explicit;
+
+  const text = prompt.toLowerCase();
+  const matches = Object.entries(workflowSignals)
+    .filter(([, signals]) => signals.every((signal) => signal.test(text)))
+    .map(([command]) => command);
+  return matches.length === 1 ? matches : [];
+}
+
+await check("Deterministic router evaluates positive, negative, and explicit-chain prompts", () => {
+  const { cases } = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "evaluations/routing-cases.json"), "utf8"));
+  for (const fixture of cases) {
+    const actual = routePrompt(fixture.prompt);
+    assert.equal(actual[0] ?? null, fixture.expected_command, fixture.id);
+    assert.deepEqual(actual, fixture.expected_chain ?? [], fixture.id);
   }
 });
 
@@ -735,7 +988,7 @@ check("Deterministic lexical/intent router matches every routing case accurately
 // =========================================================================
 console.log("\n[Layer 4] Context-Rot, ASD-STE100 & AI-Skill Self-Audit (Section 10)");
 
-check("Context-budget check: SKILL.md <= 90, wrappers <= 25, every command <= 160 lines", () => {
+await check("Context-budget check: SKILL.md <= 90, wrappers <= 25, every command <= 160 lines", () => {
   const rootLines = fs.readFileSync(path.join(REPO_ROOT, "SKILL.md"), "utf8").split(/\r?\n/).length;
   assert.ok(rootLines <= 90, `SKILL.md has ${rootLines} lines (max 90)`);
   for (const dir of fs.readdirSync(path.join(REPO_ROOT, "skills"))) {
@@ -750,7 +1003,7 @@ check("Context-budget check: SKILL.md <= 90, wrappers <= 25, every command <= 16
   }
 });
 
-check("ASD-STE100 lint: zero contractions, zero banned fluff words, prose sentences <= 35 words", () => {
+await check("ASD-STE100 lint: zero contractions, zero banned fluff words, prose sentences <= 35 words", () => {
   const mdFiles = [
     "SKILL.md",
     ...fs.readdirSync(path.join(REPO_ROOT, "commands")).map((f) => path.join("commands", f)),
@@ -786,7 +1039,7 @@ check("ASD-STE100 lint: zero contractions, zero banned fluff words, prose senten
   }
 });
 
-check("Zero host-specific tool leakage, stale references, or disk-save conflicts", () => {
+await check("Zero host-specific tool leakage, stale references, or disk-save conflicts", () => {
   const files = [
     "SKILL.md",
     ...fs.readdirSync(path.join(REPO_ROOT, "commands")).map((f) => path.join("commands", f)),
@@ -814,7 +1067,7 @@ check("Zero host-specific tool leakage, stale references, or disk-save conflicts
   }
 });
 
-check("Executable scripts have node shebang and executable permission bit", () => {
+await check("Executable scripts have node shebang and executable permission bit", () => {
   for (const rel of [
     "scripts/cli.mjs",
     "scripts/isolate-repo.mjs",
