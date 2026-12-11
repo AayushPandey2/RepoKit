@@ -9,6 +9,7 @@
   "discovery_roots": [
     ".agents/skills",
     ".claude/skills",
+    ".codex/skills",
     ".gemini/skills",
     ".github/skills"
   ],

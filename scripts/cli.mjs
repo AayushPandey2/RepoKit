@@ -10,6 +10,7 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..
 const TARGET_DIRS = {
   agents: ".agents/skills",
   claude: ".claude/skills",
+  codex: ".codex/skills",
   gemini: ".gemini/skills",
   github: ".github/skills",
 };
@@ -48,7 +49,7 @@ function resolveTargets(targetArg, homeDir) {
   const keys = t === "all" ? Object.keys(TARGET_DIRS) : [t];
   return keys.map((k) => {
     if (!(k in TARGET_DIRS)) {
-      throw new Error(`Unknown target "${k}". Expected agents, claude, gemini, github, or all.`);
+      throw new Error(`Unknown target "${k}". Expected agents, claude, codex, gemini, github, or all.`);
     }
     return { key: k, root: path.join(homeDir, TARGET_DIRS[k]) };
   });
@@ -292,7 +293,7 @@ function usage() {
   return [
     "Usage: cli.mjs <install|update|uninstall|doctor> [options]",
     "Options:",
-    "  --target <agents|claude|gemini|github|all>   (default: agents)",
+    "  --target <agents|claude|codex|gemini|github|all>   (default: agents)",
     "  --mode <symlink|copy>                        (default: symlink)",
     "  --home <dir>                                 (default: os.homedir())",
     "  --dry-run                                    Preview actions without writing",
