@@ -1,5 +1,5 @@
 {
-  "version": "2.1.0",
+  "version": "1.0.0",
   "rubric": {
     "trigger_precision": "Positive workflow prompts must route to the exact single matching RepoKit command.",
     "negative_restraint": "Routine quick edits, typo fixes, formatting, and general Q&A must return expected_command: null.",
