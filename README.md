@@ -1,14 +1,9 @@
 <div align="center">
 
-<img src="assets/repokit-banner.jpg" alt="RepoKit — Precision Repository Auditing & Architecture" width="100%">
-
-<br><br>
-
 # RepoKit
 
 **Precision repository auditing, bug optimization, security checks, and verification for coding agents.**
 
-[![Version](https://img.shields.io/badge/version-2.1.0-0F172A?style=flat-square)](package.json)
 [![Node.js](https://img.shields.io/badge/Node.js-18%2B-417E38?style=flat-square&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 [![Dependencies](https://img.shields.io/badge/dependencies-0-64748B?style=flat-square)](package.json)
 [![Commands](https://img.shields.io/badge/commands-10-2563EB?style=flat-square)](#commands)
